@@ -89,3 +89,58 @@ func TestLanguageMenuSetupFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestOverlappingLanguageMenus(t *testing.T) {
+	original := language.Languages
+	t.Cleanup(func() { language.Languages = original })
+	language.Languages = map[string]string{"second": "../testdata/second.json"}
+	for _, tc := range []struct {
+		name                    string
+		overlap, failNew        bool
+		wantActive, wantDeleted string
+	}{
+		{"first completes first", false, false, "newer", ""},
+		{"first completes last", true, false, "newer", "first"},
+		{"newer setup fails", true, true, "first", "newer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deleted []string
+			var openNew func()
+			transport := func(req *http.Request) (*http.Response, error) {
+				path := strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room")+"/")
+				switch req.Method + " " + path {
+				case "PUT first/reactions/second/@me":
+					if tc.overlap {
+						openNew()
+					}
+				case "PUT newer/reactions/second/@me":
+					if tc.failNew {
+						return fakeResponse(403, `{"code":50013}`), nil
+					}
+				case "DELETE first", "DELETE newer":
+					deleted = append(deleted, path)
+				default:
+					t.Fatal("unexpected request", req.Method, path)
+				}
+				return fakeResponse(204, ""), nil
+			}
+			first, newer := offlineSession(t, transport), offlineSession(t, transport)
+			persistent = persistentData{LangMSG: "original"}
+			openNew = func() {
+				err := languageReactions(newer, &discordgo.Message{ID: "newer", ChannelID: "room"})
+				if (err != nil) != tc.failNew {
+					t.Fatalf("newer setup error = %v", err)
+				}
+			}
+			if err := languageReactions(first, &discordgo.Message{ID: "first", ChannelID: "room"}); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.overlap {
+				openNew()
+			}
+			if persistent.LangMSG != tc.wantActive || strings.Join(deleted, ",") != tc.wantDeleted {
+				t.Fatalf("active menu %q, deleted %v", persistent.LangMSG, deleted)
+			}
+		})
+	}
+}

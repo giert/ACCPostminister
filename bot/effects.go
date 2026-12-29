@@ -45,10 +45,18 @@ func cleansing(s *discordgo.Session, m *discordgo.Message) error {
 	return nil
 }
 
+// Guarded by languageMenuMu. Only a successful setup supersedes earlier ones.
+var menuSetupStarted, menuSetupReady uint64
+
 func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
 	if m == nil || m.ID == "" {
 		return errors.New("language menu returned no message ID")
 	}
+	languageMenuMu.Lock()
+	menuSetupStarted++
+	setup := menuSetupStarted
+	languageMenuMu.Unlock()
+
 	// Keep the current menu usable until every replacement option is ready.
 	for l := range language.Languages {
 		if err := s.MessageReactionAdd(m.ChannelID, m.ID, l); err != nil {
@@ -61,6 +69,14 @@ func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
 	}
 
 	languageMenuMu.Lock()
+	if setup < menuSetupReady {
+		languageMenuMu.Unlock()
+		if err := s.ChannelMessageDelete(m.ChannelID, m.ID); err != nil && !languageMessageMissing(err) {
+			return errors.Wrap(err, "while removing superseded language menu")
+		}
+		return nil
+	}
+	menuSetupReady = setup
 	persistent.LangMSG = m.ID
 	persistent.PendingMenuDelete, persistent.PendingConfirmationDelete = "", ""
 	persistent.PendingConfirmationLookup = false
