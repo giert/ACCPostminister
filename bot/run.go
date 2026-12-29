@@ -2,16 +2,21 @@ package bot
 
 import (
 	"ACCPostminister/language"
-	"fmt"
+	"errors"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/bwmarrin/discordgo"
 )
 
 var lang = language.Language{}
+var commandMu sync.RWMutex
+var languageMenuMu sync.Mutex // protects the active, selecting and pending deletion menu IDs
+var selectingMenu string
 
 func Run(s *discordgo.Session) error {
 	log.Printf("Bot is now running. Hello!\nPress CTRL-C to exit . . .\n")
@@ -25,51 +30,56 @@ func Run(s *discordgo.Session) error {
 
 func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	// Ignore all messages created by the bot itself, or outside the set botchannel
-	if m.Author.ID == s.State.User.ID || (validChannelID(s, persistent.Botchannel) && persistent.Botchannel != m.ChannelID) {
+	if m.Author.ID == s.State.User.ID || (persistent.Botchannel != "" && persistent.Botchannel != m.ChannelID) {
 		return
 	}
 
-	if command := commands[m.Content]; command != nil {
-		err := s.MessageReactionAdd(m.ChannelID, m.ID, lang.Reaction)
-		if err != nil {
-			log.Printf("while reacting to command %s on channel %s: %v", m.Content, m.ChannelID, err)
-		}
+	// A command must use the same language for lookup, authorization and replies.
+	commandMu.RLock()
+	defer commandMu.RUnlock()
+	cmd, ok := commands[m.Content]
+	if !ok {
+		return
+	}
 
-		resp, conf, adm := command(s, m)
-		msg, err := messageSend(s, m, resp, conf, adm)
-		if err != nil {
-			log.Printf("while sending response to command %s on channel %s: %v", m.Content, m.ChannelID, err)
-		}
-
-		if effect := effects[m.Content]; effect != nil {
-			err = effect(s, msg)
-			if err != nil {
+	var reply *discordgo.Message
+	actions := commandActions{
+		deny: func(text string) error {
+			_, err := s.ChannelMessageSend(m.ChannelID, text)
+			return err
+		},
+		reply: func() error {
+			if err := s.MessageReactionAdd(m.ChannelID, m.ID, lang.Reaction); err != nil {
+				log.Printf("while reacting to command %s on channel %s: %v", m.Content, m.ChannelID, err)
+			}
+			text, confirmation := cmd.response(s, m)
+			var err error
+			if confirmation {
+				reply, err = confirm(s, m.ChannelID, text)
+			} else {
+				reply, err = s.ChannelMessageSend(m.ChannelID, text)
+			}
+			return err
+		},
+		cleanup: func() {
+			if validMessageID(s, m.ChannelID, persistent.User) {
+				if err := s.ChannelMessageDelete(m.ChannelID, persistent.User); err != nil {
+					log.Printf("while deleting message %s: %v", persistent.User, err)
+				}
+			}
+			persistent.User = m.ID
+		},
+	}
+	if cmd.effect != nil {
+		actions.effect = func() {
+			if err := cmd.effect(s, reply); err != nil {
 				log.Printf("while processing effects of command %s on channel %s: %v", m.Content, m.ChannelID, err)
 			}
 		}
-
-		if validMessageID(s, m.ChannelID, persistent.User) {
-			err = s.ChannelMessageDelete(m.ChannelID, persistent.User)
-			if err != nil {
-				log.Printf("while deleting message %s: %v", persistent.User, err)
-			}
-		}
-
-		persistent.User = m.ID
 	}
-}
-
-func messageSend(s *discordgo.Session, m *discordgo.MessageCreate, message string, isConfirmation bool, requiresAdmin bool) (*discordgo.Message, error) {
-	if requiresAdmin && !isAdmin(m.Author) {
-		message = lang.AdminError
-		isConfirmation = true
+	if err := dispatchCommand(cmd.adminOnly, m.Author.ID, persistent.AdminUsers, lang.AdminError, actions); err != nil {
+		log.Printf("while sending response to command %s on channel %s: %v", m.Content, m.ChannelID, err)
 	}
-
-	if isConfirmation {
-		return confirm(s, m.ChannelID, message)
-	}
-
-	return s.ChannelMessageSend(m.ChannelID, message)
 }
 
 func messageReactionAdd(s *discordgo.Session, r *discordgo.MessageReactionAdd) {
@@ -77,40 +87,133 @@ func messageReactionAdd(s *discordgo.Session, r *discordgo.MessageReactionAdd) {
 		return
 	}
 
-	if r.MessageID == persistent.LangMSG {
-		err := langchg(s, r)
-		if err != nil {
-			log.Printf("while processing reaction on channel %s: %v", r.ChannelID, err)
-		}
+	if err := langchg(s, r); err != nil {
+		log.Printf("while processing reaction on channel %s: %v", r.ChannelID, err)
 	}
 
 	if r.MessageID == persistent.Role {
-		err := rolechange(s, r.MessageReaction, lang.Role.ConfirmAdd)
+		err := rolechange(s, r.MessageReaction, s.GuildMemberRoleAdd, lang.Role.ConfirmAdd)
 		if err != nil {
 			log.Printf("while processing reaction on channel %s: %v", r.ChannelID, err)
 		}
 	}
 }
 
-func langchg(s *discordgo.Session, r *discordgo.MessageReactionAdd) (err error) {
-	persistent.Language = r.MessageReaction.Emoji.Name
-
-	lang, err = language.Load(persistent.Language)
+func activateLanguage(selection string, next language.Language) error {
+	nextCommands, err := commandsFor(next)
 	if err != nil {
 		return err
 	}
-
-	_, err = confirm(s, r.ChannelID, fmt.Sprintf(lang.Language.ConfirmChange+persistent.Language))
-	if err != nil {
-		return err
-	}
-
-	err = s.ChannelMessageDelete(r.ChannelID, persistent.LangMSG)
-	if err != nil {
-		return err
-	}
-
+	commitLanguage(selection, next, nextCommands, "", "")
 	return nil
+}
+
+// Return the reply to clean up. Startup has no menu and keeps the saved confirmation.
+func commitLanguage(selection string, next language.Language, nextCommands map[string]command, menuID, replyID string) string {
+	commandMu.Lock()
+	defer commandMu.Unlock()
+	// Match the lock order used when a command opens a language menu.
+	languageMenuMu.Lock()
+	defer languageMenuMu.Unlock()
+	if menuID != "" && selectingMenu != menuID {
+		// A newer selection took over while the post was in flight.
+		return replyID
+	}
+	previous := persistent.Confirmation
+	lang, persistent.Language, commands = next, selection, nextCommands
+	if replyID != "" {
+		persistent.Confirmation = replyID
+	}
+	return previous
+}
+
+func langchg(s *discordgo.Session, r *discordgo.MessageReactionAdd) error {
+	id := r.MessageID
+	languageMenuMu.Lock()
+	if id == "" || id != persistent.LangMSG || id == selectingMenu || !isAdmin(r.UserID, persistent.AdminUsers) {
+		languageMenuMu.Unlock()
+		return nil
+	}
+	selectingMenu = id
+	confirmed := persistent.PendingMenuDelete == id
+	previous := persistent.PendingConfirmationDelete
+	lookup := !confirmed || persistent.PendingConfirmationLookup
+	languageMenuMu.Unlock()
+
+	var err error
+	if !confirmed {
+		previous, err = applyLanguageSelection(s, r)
+		confirmed = err == nil
+	}
+	if confirmed {
+		previous, lookup, err = cleanupLanguageMenu(s, r.ChannelID, id, previous, lookup)
+	}
+
+	// A new menu can open while the original is being confirmed or deleted.
+	languageMenuMu.Lock()
+	defer languageMenuMu.Unlock()
+	if selectingMenu == id {
+		selectingMenu = ""
+	}
+	if confirmed && persistent.LangMSG == id {
+		persistent.PendingConfirmationDelete = previous
+		persistent.PendingConfirmationLookup = lookup
+		if err != nil {
+			persistent.PendingMenuDelete = id
+		} else {
+			persistent.LangMSG, persistent.PendingMenuDelete = "", ""
+		}
+	}
+	return err
+}
+
+// Keep the active language and commands available until the new reply posts.
+func applyLanguageSelection(s *discordgo.Session, r *discordgo.MessageReactionAdd) (string, error) {
+	selection := r.Emoji.Name
+	next, err := language.Load(selection)
+	if err != nil {
+		return "", err
+	}
+	nextCommands, err := commandsFor(next)
+	if err != nil {
+		return "", err
+	}
+
+	msg, err := postConfirmation(s, r.ChannelID, next.Language.ConfirmChange+selection)
+	if err != nil {
+		return "", err
+	}
+	if msg == nil || msg.ID == "" {
+		return "", errors.New("language confirmation returned no message ID")
+	}
+	return commitLanguage(selection, next, nextCommands, r.MessageID, msg.ID), nil
+}
+
+// Resume at the failed step. A failed lookup must not turn into a blind deletion.
+func cleanupLanguageMenu(s *discordgo.Session, channelID, menu, previous string, lookup bool) (pending string, retryLookup bool, err error) {
+	if previous != "" && lookup {
+		_, err := s.ChannelMessage(channelID, previous)
+		if languageMessageMissing(err) {
+			previous = ""
+		} else if err != nil {
+			return previous, true, err
+		}
+	}
+	if previous != "" {
+		if err := s.ChannelMessageDelete(channelID, previous); err != nil && !languageMessageMissing(err) {
+			return previous, false, err
+		}
+	}
+	if err := s.ChannelMessageDelete(channelID, menu); err != nil && !languageMessageMissing(err) {
+		return "", false, err
+	}
+	return "", false, nil
+}
+
+func languageMessageMissing(err error) bool {
+	var rest *discordgo.RESTError
+	return errors.As(err, &rest) && rest.Response != nil && rest.Response.StatusCode == http.StatusNotFound &&
+		rest.Message != nil && rest.Message.Code == discordgo.ErrCodeUnknownMessage
 }
 
 func messageReactionRemove(s *discordgo.Session, r *discordgo.MessageReactionRemove) {
@@ -118,7 +221,7 @@ func messageReactionRemove(s *discordgo.Session, r *discordgo.MessageReactionRem
 		return
 	}
 
-	err := rolechange(s, r.MessageReaction, lang.Role.ConfirmRemove)
+	err := rolechange(s, r.MessageReaction, s.GuildMemberRoleRemove, lang.Role.ConfirmRemove)
 	if err != nil {
 		log.Printf("while processing reaction on channel %s: %v", r.ChannelID, err)
 	}

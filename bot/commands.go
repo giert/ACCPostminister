@@ -1,62 +1,90 @@
 package bot
 
 import (
-	"ACCPostminister/projektør"
+	"ACCPostminister/language"
+	"ACCPostminister/projektor"
 	"fmt"
+	"strings"
 
 	"github.com/bwmarrin/discordgo"
 )
 
-var commands = map[string]func(s *discordgo.Session, m *discordgo.MessageCreate) (response string, isConfirmation, requiresAdmin bool){}
+type command struct {
+	adminOnly bool
+	response  func(*discordgo.Session, *discordgo.MessageCreate) (string, bool)
+	effect    func(*discordgo.Session, *discordgo.Message) error
+}
 
-func initCommands() {
-	commands = map[string]func(s *discordgo.Session, m *discordgo.MessageCreate) (response string, isConfirmation, requiresAdmin bool){
-		"ping":                       ping,
-		"pong":                       pong,
-		lang.Help.Command:            help,
-		lang.BotChannel.Command:      botChannel,
-		lang.UnsetBotChannel.Command: unsetBotChannel,
-		lang.Cleanse.Command:         cleanse,
-		lang.Language.Command:        languageChange,
-		lang.Role.Command:            role,
-		lang.Movies.Command:          projektør.ListMovies,
+var commands map[string]command
+
+func commandsFor(l language.Language) (map[string]command, error) {
+	definitions := []struct {
+		feature, name string
+		cmd           command
+	}{
+		{"Ping", "ping", command{response: ping}},
+		{"Pong", "pong", command{response: pong}},
+		{"Help", l.Help.Command, command{response: help}},
+		{"BotChannel", l.BotChannel.Command, command{adminOnly: true, response: botChannel, effect: setBotchannel}},
+		{"UnsetBotChannel", l.UnsetBotChannel.Command, command{adminOnly: true, response: unsetBotChannel, effect: unsetBotchannel}},
+		{"Cleanse", l.Cleanse.Command, command{adminOnly: true, response: cleanse, effect: cleansing}},
+		{"Language", l.Language.Command, command{adminOnly: true, response: languageChange, effect: languageReactions}},
+		{"Role", l.Role.Command, command{adminOnly: true, response: role, effect: roleReactions}},
+		{"Movies", l.Movies.Command, command{response: movies}},
 	}
+	result := make(map[string]command, len(definitions))
+	for _, d := range definitions {
+		if strings.TrimSpace(d.name) == "" {
+			return nil, fmt.Errorf("blank command name for %s", d.feature)
+		}
+		if _, exists := result[d.name]; exists {
+			return nil, fmt.Errorf("duplicate command name %q for %s", d.name, d.feature)
+		}
+		result[d.name] = d.cmd
+	}
+	return result, nil
 }
 
-func ping(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation, requiresAdmin bool) {
-	return "Pong!", true, false
+func ping(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {
+	return "Pong!", true
 }
 
-func pong(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation, requiresAdmin bool) {
-	return "Ping!", true, false
+func pong(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {
+	return "Ping!", true
 }
 
-func help(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation, requiresAdmin bool) {
-	return lang.Help.Response + lang.GetHelpStrings(), true, false
+func help(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {
+	return lang.Help.Response + lang.GetHelpStrings(), true
 }
 
-func botChannel(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation, requiresAdmin bool) {
-	return lang.BotChannel.Response, true, true
+func movies(s *discordgo.Session, m *discordgo.MessageCreate) (response string, isConfirmation bool) {
+	// Keep the movie package's existing signature. Access is set at registration.
+	response, isConfirmation, _ = projektor.ListMovies(s, m)
+	return response, isConfirmation
 }
 
-func unsetBotChannel(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation, requiresAdmin bool) {
-	return lang.UnsetBotChannel.Response, true, true
+func botChannel(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {
+	return lang.BotChannel.Response, true
 }
 
-func cleanse(s *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation, requiresAdmin bool) {
+func unsetBotChannel(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {
+	return lang.UnsetBotChannel.Response, true
+}
+
+func cleanse(s *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {
 	if !validChannelID(s, persistent.Botchannel) {
-		return lang.BotChannel.Error, true, true
+		return lang.BotChannel.Error, true
 	}
-	return lang.Cleanse.Response, true, true
+	return lang.Cleanse.Response, true
 }
 
-func languageChange(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation, requiresAdmin bool) {
-	return lang.Language.Response, false, true
+func languageChange(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {
+	return lang.Language.Response, false
 }
 
-func role(s *discordgo.Session, m *discordgo.MessageCreate) (response string, isConfirmation, requiresAdmin bool) {
+func role(s *discordgo.Session, m *discordgo.MessageCreate) (response string, isConfirmation bool) {
 	if validMessageID(s, m.ChannelID, persistent.Role) {
-		return lang.Role.Error, true, true
+		return lang.Role.Error, true
 	}
 
 	response = lang.Role.Response
@@ -65,5 +93,5 @@ func role(s *discordgo.Session, m *discordgo.MessageCreate) (response string, is
 		response += rlstr
 	}
 
-	return response, false, true
+	return response, false
 }

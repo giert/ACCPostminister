@@ -7,18 +7,6 @@ import (
 	"github.com/pkg/errors"
 )
 
-var effects = map[string]func(*discordgo.Session, *discordgo.Message) error{}
-
-func initEffects() {
-	effects = map[string]func(*discordgo.Session, *discordgo.Message) error{
-		lang.BotChannel.Command:      setBotchannel,
-		lang.UnsetBotChannel.Command: unsetBotchannel,
-		lang.Cleanse.Command:         cleansing,
-		lang.Language.Command:        languageReactions,
-		lang.Role.Command:            roleReactions,
-	}
-}
-
 func setBotchannel(s *discordgo.Session, m *discordgo.Message) error {
 	persistent.Botchannel = m.ChannelID
 	err := botchannelHelpMessage(s)
@@ -42,7 +30,11 @@ func cleansing(s *discordgo.Session, m *discordgo.Message) error {
 	}
 
 	for _, message := range messages {
-		if !persistent.contains(message.ID) {
+		// contains also reads the active language menu ID.
+		languageMenuMu.Lock()
+		keep := persistent.contains(message.ID)
+		languageMenuMu.Unlock()
+		if !keep {
 			err = s.ChannelMessageDelete(persistent.Botchannel, message.ID)
 			if err != nil {
 				return errors.Wrap(err, "while deleting messages from bot channel")
@@ -53,15 +45,42 @@ func cleansing(s *discordgo.Session, m *discordgo.Message) error {
 	return nil
 }
 
-func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
-	persistent.LangMSG = m.ID
+// Guarded by languageMenuMu. Only a successful setup supersedes earlier ones.
+var menuSetupStarted, menuSetupReady uint64
 
+func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
+	if m == nil || m.ID == "" {
+		return errors.New("language menu returned no message ID")
+	}
+	languageMenuMu.Lock()
+	menuSetupStarted++
+	setup := menuSetupStarted
+	languageMenuMu.Unlock()
+
+	// Keep the current menu usable until every replacement option is ready.
 	for l := range language.Languages {
-		err := s.MessageReactionAdd(m.ChannelID, persistent.LangMSG, l)
-		if err != nil {
-			return errors.Wrapf(err, "while adding %s to language message", l)
+		if err := s.MessageReactionAdd(m.ChannelID, m.ID, l); err != nil {
+			setupErr := errors.Wrapf(err, "while adding %s to language message", l)
+			if cleanupErr := s.ChannelMessageDelete(m.ChannelID, m.ID); cleanupErr != nil && !languageMessageMissing(cleanupErr) {
+				return errors.Wrapf(setupErr, "failed to remove incomplete language menu (%v)", cleanupErr)
+			}
+			return setupErr
 		}
 	}
+
+	languageMenuMu.Lock()
+	if setup < menuSetupReady {
+		languageMenuMu.Unlock()
+		if err := s.ChannelMessageDelete(m.ChannelID, m.ID); err != nil && !languageMessageMissing(err) {
+			return errors.Wrap(err, "while removing superseded language menu")
+		}
+		return nil
+	}
+	menuSetupReady = setup
+	persistent.LangMSG = m.ID
+	persistent.PendingMenuDelete, persistent.PendingConfirmationDelete = "", ""
+	persistent.PendingConfirmationLookup = false
+	languageMenuMu.Unlock()
 	return nil
 }
 

@@ -16,6 +16,11 @@ type persistentData struct {
 	Help         string
 	LangMSG      string
 	Role         string
+
+	// After a language confirmation, remove the previous reply before the menu.
+	PendingMenuDelete         string `json:",omitempty"`
+	PendingConfirmationDelete string `json:",omitempty"`
+	PendingConfirmationLookup bool   `json:",omitempty"`
 }
 
 var persistent persistentData
@@ -82,20 +87,6 @@ func validMessageID(s *discordgo.Session, channelID, messageID string) bool {
 func validChannelID(s *discordgo.Session, channelID string) bool {
 	ch, err := s.Channel(channelID)
 	return channelID != "" || ch != nil || err == nil
-}
-
-func isAdmin(u *discordgo.User) bool {
-	if len(persistent.AdminUsers) == 0 {
-		return true
-	}
-
-	for _, a := range persistent.AdminUsers {
-		if a == u.ID {
-			return true
-		}
-	}
-	
-	return false
 }
 
 func botchannelHelpMessage(s *discordgo.Session) error {
