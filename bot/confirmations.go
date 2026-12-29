@@ -10,6 +10,9 @@ func postConfirmation(s *discordgo.Session, channelID string, message string) (*
 	if err != nil {
 		return nil, errors.Wrap(err, "while sending confirmation message")
 	}
+	if msg == nil || msg.ID == "" {
+		return nil, errors.New("confirmation returned no message ID")
+	}
 	return msg, nil
 }
 
