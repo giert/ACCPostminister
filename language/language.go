@@ -2,10 +2,10 @@ package language
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/ioutil"
-	"log"
-
-	"github.com/pkg/errors"
+	"path/filepath"
+	"strings"
 )
 
 var def = ""
@@ -51,12 +51,35 @@ func Init() {
 	}
 }
 
-func Load(language string) (l Language, err error) {
+func Load(language string) (Language, error) {
+	return loadFrom("language", language)
+}
+
+func loadFrom(dir, language string) (Language, error) {
 	if language == "" {
 		language = def
 	}
-	err = ReadFromFile(&l, "language/"+Languages[language])
-	return
+	name, ok := Languages[language]
+	if !ok || name == "" {
+		return Language{}, fmt.Errorf("unknown language %q", language)
+	}
+
+	// Accept both denial keys on input without changing what shutdown writes.
+	var file *struct {
+		Language
+		AdminReaction string
+	}
+	path := filepath.Join(dir, name)
+	if err := ReadFromFile(&file, path); err != nil {
+		return Language{}, err
+	}
+	if file == nil {
+		return Language{}, fmt.Errorf("decode language file %s: expected an object, got null", path)
+	}
+	if strings.TrimSpace(file.AdminError) == "" {
+		file.AdminError = file.AdminReaction
+	}
+	return file.Language, nil
 }
 
 func (l Language) GetHelpStrings() (result string) {
@@ -76,17 +99,14 @@ func getHelpString(feature Feature) string {
 	return "\n" + feature.Command + feature.Help
 }
 
-// MOVE
 func ReadFromFile(target interface{}, filename string) error {
 	bytes, err := ioutil.ReadFile(filename)
 	if err != nil {
-		log.Printf("Error reading from %s\nContinuing...\n", filename)
-		return nil
+		return fmt.Errorf("read language file: %w", err)
 	}
 
-	err = json.Unmarshal(bytes, target)
-	if err != nil {
-		return errors.Wrap(err, "while unmarshaling json")
+	if err := json.Unmarshal(bytes, target); err != nil {
+		return fmt.Errorf("decode language file %s: %w", filename, err)
 	}
 
 	return nil

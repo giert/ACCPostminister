@@ -1,0 +1,9 @@
+{
+  "Help": { "Command": "assist" },
+  "BotChannel": { "Command": "set" },
+  "UnsetBotChannel": { "Command": "unset" },
+  "Cleanse": { "Command": "clean" },
+  "Language": { "Command": "language" },
+  "Role": { "Command": " \t" },
+  "Movies": { "Command": "movies" }
+}

@@ -49,12 +49,13 @@ func Startup() (*discordgo.Session, error) {
 		return nil, errors.Wrap(err, "while initiating global IDs")
 	}
 
-	lang, err = language.Load(persistent.Language)
+	initial, err := language.Load(persistent.Language)
 	if err != nil {
 		return nil, err
 	}
-
-	initCommands()
+	if err := activateLanguage(persistent.Language, initial); err != nil {
+		return nil, err
+	}
 
 	return s, nil
 }

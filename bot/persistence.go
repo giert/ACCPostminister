@@ -16,6 +16,11 @@ type persistentData struct {
 	Help         string
 	LangMSG      string
 	Role         string
+
+	// After a language confirmation, remove the previous reply before the menu.
+	PendingMenuDelete         string `json:",omitempty"`
+	PendingConfirmationDelete string `json:",omitempty"`
+	PendingConfirmationLookup bool   `json:",omitempty"`
 }
 
 var persistent persistentData

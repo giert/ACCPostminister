@@ -30,7 +30,11 @@ func cleansing(s *discordgo.Session, m *discordgo.Message) error {
 	}
 
 	for _, message := range messages {
-		if !persistent.contains(message.ID) {
+		// contains also reads the active language menu ID.
+		languageMenuMu.Lock()
+		keep := persistent.contains(message.ID)
+		languageMenuMu.Unlock()
+		if !keep {
 			err = s.ChannelMessageDelete(persistent.Botchannel, message.ID)
 			if err != nil {
 				return errors.Wrap(err, "while deleting messages from bot channel")
@@ -42,10 +46,14 @@ func cleansing(s *discordgo.Session, m *discordgo.Message) error {
 }
 
 func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
+	languageMenuMu.Lock()
 	persistent.LangMSG = m.ID
+	persistent.PendingMenuDelete, persistent.PendingConfirmationDelete = "", ""
+	persistent.PendingConfirmationLookup = false
+	languageMenuMu.Unlock()
 
 	for l := range language.Languages {
-		err := s.MessageReactionAdd(m.ChannelID, persistent.LangMSG, l)
+		err := s.MessageReactionAdd(m.ChannelID, m.ID, l)
 		if err != nil {
 			return errors.Wrapf(err, "while adding %s to language message", l)
 		}

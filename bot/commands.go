@@ -1,8 +1,10 @@
 package bot
 
 import (
+	"ACCPostminister/language"
 	"ACCPostminister/projektor"
 	"fmt"
+	"strings"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -15,18 +17,32 @@ type command struct {
 
 var commands map[string]command
 
-func initCommands() {
-	commands = map[string]command{
-		"ping":                       {response: ping},
-		"pong":                       {response: pong},
-		lang.Help.Command:            {response: help},
-		lang.BotChannel.Command:      {adminOnly: true, response: botChannel, effect: setBotchannel},
-		lang.UnsetBotChannel.Command: {adminOnly: true, response: unsetBotChannel, effect: unsetBotchannel},
-		lang.Cleanse.Command:         {adminOnly: true, response: cleanse, effect: cleansing},
-		lang.Language.Command:        {adminOnly: true, response: languageChange, effect: languageReactions},
-		lang.Role.Command:            {adminOnly: true, response: role, effect: roleReactions},
-		lang.Movies.Command:          {response: movies},
+func commandsFor(l language.Language) (map[string]command, error) {
+	definitions := []struct {
+		feature, name string
+		cmd           command
+	}{
+		{"Ping", "ping", command{response: ping}},
+		{"Pong", "pong", command{response: pong}},
+		{"Help", l.Help.Command, command{response: help}},
+		{"BotChannel", l.BotChannel.Command, command{adminOnly: true, response: botChannel, effect: setBotchannel}},
+		{"UnsetBotChannel", l.UnsetBotChannel.Command, command{adminOnly: true, response: unsetBotChannel, effect: unsetBotchannel}},
+		{"Cleanse", l.Cleanse.Command, command{adminOnly: true, response: cleanse, effect: cleansing}},
+		{"Language", l.Language.Command, command{adminOnly: true, response: languageChange, effect: languageReactions}},
+		{"Role", l.Role.Command, command{adminOnly: true, response: role, effect: roleReactions}},
+		{"Movies", l.Movies.Command, command{response: movies}},
 	}
+	result := make(map[string]command, len(definitions))
+	for _, d := range definitions {
+		if strings.TrimSpace(d.name) == "" {
+			return nil, fmt.Errorf("blank command name for %s", d.feature)
+		}
+		if _, exists := result[d.name]; exists {
+			return nil, fmt.Errorf("duplicate command name %q for %s", d.name, d.feature)
+		}
+		result[d.name] = d.cmd
+	}
+	return result, nil
 }
 
 func ping(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {

@@ -1,0 +1,10 @@
+{
+  "AdminError": "second denial",
+  "Help": { "Command": "second-help", "Response": "second instructions" },
+  "BotChannel": { "Command": "second-set" },
+  "UnsetBotChannel": { "Command": "second-unset" },
+  "Cleanse": { "Command": "second-clean" },
+  "Language": { "Command": "second-language", "ConfirmChange": "selected " },
+  "Role": { "Command": "second-role" },
+  "Movies": { "Command": "second-movies" }
+}

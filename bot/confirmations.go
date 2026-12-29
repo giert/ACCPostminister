@@ -5,10 +5,18 @@ import (
 	"github.com/pkg/errors"
 )
 
-func confirm(s *discordgo.Session, channelID string, message string) (*discordgo.Message, error) {
+func postConfirmation(s *discordgo.Session, channelID string, message string) (*discordgo.Message, error) {
 	msg, err := s.ChannelMessageSend(channelID, message)
 	if err != nil {
 		return nil, errors.Wrap(err, "while sending confirmation message")
+	}
+	return msg, nil
+}
+
+func confirm(s *discordgo.Session, channelID string, message string) (*discordgo.Message, error) {
+	msg, err := postConfirmation(s, channelID, message)
+	if err != nil {
+		return nil, err
 	}
 
 	if validMessageID(s, channelID, persistent.Confirmation) {

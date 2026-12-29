@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"ACCPostminister/language"
-
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -58,6 +56,12 @@ func TestDiscordGoIntents(t *testing.T) {
 }
 
 func TestDiscordGoPermissionDenied(t *testing.T) {
+	t.Run("translated", func(t *testing.T) { checkDenial(t, "restricted", "restricted") })
+	t.Run("blank translation", func(t *testing.T) { checkDenial(t, "  ", "This command requires an administrator.") })
+}
+
+func checkDenial(t *testing.T, translation, want string) {
+	t.Helper()
 	var calls int
 	s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
 		calls++
@@ -65,14 +69,16 @@ func TestDiscordGoPermissionDenied(t *testing.T) {
 			t.Fatalf("unexpected action %s %s", req.Method, req.URL.Path)
 		}
 		var msg discordgo.MessageSend
-		if err := json.NewDecoder(req.Body).Decode(&msg); err != nil || msg.Content != "restricted" {
+		if err := json.NewDecoder(req.Body).Decode(&msg); err != nil || msg.Content != want {
 			t.Fatalf("unexpected denial %q, error %v", msg.Content, err)
 		}
 		return fakeResponse(200, `{"id":"reply","channel_id":"room"}`), nil
 	})
-	lang = language.Language{AdminError: "restricted"}
-	lang.Cleanse.Command = "clean"
-	initCommands()
+	next := testCommandLanguage()
+	next.AdminError = translation
+	if err := activateLanguage("test", next); err != nil {
+		t.Fatal(err)
+	}
 	persistent = persistentData{AdminUsers: []string{"admin"}, Botchannel: "room", Confirmation: "prior", User: "previous"}
 	before := persistent
 	messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
@@ -108,7 +114,7 @@ func TestDiscordGoRoleReactions(t *testing.T) {
 					return nil, nil
 				}
 			})
-			persistent = persistentData{Role: "menu", Confirmation: "prior"}
+			persistent = persistentData{Role: "menu", Confirmation: "prior", AdminUsers: []string{"admin"}}
 			roles = []struct{ Name, Emoji string }{{"reader", "choice"}}
 			// The event determines the operation even if the translations match.
 			lang.Role.ConfirmAdd, lang.Role.ConfirmRemove = "%s %s", "%s %s"
