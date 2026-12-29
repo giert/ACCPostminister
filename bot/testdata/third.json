@@ -1,0 +1,10 @@
+{
+  "AdminError": "third denial",
+  "Help": { "Command": "third-help", "Response": "third instructions" },
+  "BotChannel": { "Command": "third-set" },
+  "UnsetBotChannel": { "Command": "third-unset" },
+  "Cleanse": { "Command": "third-clean" },
+  "Language": { "Command": "third-language", "ConfirmChange": "selected " },
+  "Role": { "Command": "third-role" },
+  "Movies": { "Command": "third-movies" }
+}

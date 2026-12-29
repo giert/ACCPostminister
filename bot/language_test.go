@@ -199,6 +199,89 @@ func TestLanguageConfirmationFailure(t *testing.T) {
 	}
 }
 
+func TestDelayedConfirmationBeforeReplacementSelection(t *testing.T) {
+	original := language.Languages
+	t.Cleanup(func() { language.Languages = original })
+	language.Languages = map[string]string{"second": "../testdata/second.json", "third": "../testdata/third.json"}
+	event := func(menu, user, choice string) *discordgo.MessageReactionAdd {
+		return &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
+			UserID: user, ChannelID: "room", MessageID: menu, Emoji: discordgo.Emoji{Name: choice},
+		}}
+	}
+	for _, tc := range []struct{ name, user, choice string }{
+		{"replacement only", "", ""},
+		{"guest reaction", "guest", "third"},
+		{"unrelated reaction", "admin", "unrelated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			var fresh *discordgo.Session
+			transport := func(req *http.Request) (*http.Response, error) {
+				action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+				switch action {
+				case "PUT/fresh/reactions/second/@me", "PUT/fresh/reactions/third/@me":
+					return fakeResponse(204, ""), nil
+				case "POST":
+					var msg discordgo.MessageSend
+					if err := json.NewDecoder(req.Body).Decode(&msg); err != nil {
+						t.Fatal(err)
+					}
+					calls = append(calls, msg.Content)
+					switch msg.Content {
+					case "selected second":
+						// Finish opening the replacement while the old post is in flight.
+						if err := languageReactions(fresh, &discordgo.Message{ID: "fresh", ChannelID: "room"}); err != nil {
+							t.Fatal(err)
+						}
+						if tc.user != "" {
+							messageReactionAdd(fresh, event("fresh", tc.user, tc.choice))
+						}
+						if persistent.Language != "first" || persistent.Confirmation != "prior" || persistent.LangMSG != "fresh" {
+							t.Fatal("replacement changed the selection before the reply arrived")
+						}
+						checkCommandAccess(t, commands, "")
+						return fakeResponse(200, `{"id":"late"}`), nil
+					case "selected third":
+						return fakeResponse(200, `{"id":"latest"}`), nil
+					}
+				case "GET/prior", "GET/late":
+					calls = append(calls, action)
+					return fakeResponse(200, `{"id":"previous"}`), nil
+				case "DELETE/prior", "DELETE/old", "DELETE/late", "DELETE/fresh":
+					calls = append(calls, action)
+					return fakeResponse(204, ""), nil
+				}
+				t.Fatal("unexpected request", action)
+				return nil, nil
+			}
+			old := offlineSession(t, transport)
+			fresh = offlineSession(t, transport)
+			persistent = persistentData{AdminUsers: []string{"admin"}, LangMSG: "old", Confirmation: "prior"}
+			if err := activateLanguage("first", testCommandLanguage()); err != nil {
+				t.Fatal(err)
+			}
+			messageReactionAdd(old, event("old", "admin", "second"))
+			want := []string{"selected second", "GET/prior", "DELETE/prior", "DELETE/old"}
+			if persistent.Language != "second" || persistent.Confirmation != "late" || persistent.LangMSG != "fresh" || !reflect.DeepEqual(calls, want) {
+				t.Fatalf("language %q, confirmation %q, menu %q, calls %v", persistent.Language, persistent.Confirmation, persistent.LangMSG, calls)
+			}
+			checkCommandAccess(t, commands, "second-")
+			if text, _ := commands["second-help"].response(old, nil); text != "second instructions" {
+				t.Fatalf("delayed reply left help %q", text)
+			}
+			calls = nil
+			messageReactionAdd(old, event("old", "admin", "second"))
+			messageReactionAdd(fresh, event("fresh", "admin", "third"))
+			messageReactionAdd(fresh, event("fresh", "admin", "third"))
+			want = []string{"selected third", "GET/late", "DELETE/late", "DELETE/fresh"}
+			if persistent.Language != "third" || persistent.Confirmation != "latest" || persistent.LangMSG != "" || !reflect.DeepEqual(calls, want) {
+				t.Fatalf("replacement left language %q, confirmation %q, menu %q, calls %v", persistent.Language, persistent.Confirmation, persistent.LangMSG, calls)
+			}
+			checkCommandAccess(t, commands, "third-")
+		})
+	}
+}
+
 func TestDelayedLanguageRetryKeepsNewerSelection(t *testing.T) {
 	original := language.Languages
 	t.Cleanup(func() { language.Languages = original })
