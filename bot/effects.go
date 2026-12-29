@@ -46,18 +46,25 @@ func cleansing(s *discordgo.Session, m *discordgo.Message) error {
 }
 
 func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
+	if m == nil || m.ID == "" {
+		return errors.New("language menu returned no message ID")
+	}
+	// Keep the current menu usable until every replacement option is ready.
+	for l := range language.Languages {
+		if err := s.MessageReactionAdd(m.ChannelID, m.ID, l); err != nil {
+			setupErr := errors.Wrapf(err, "while adding %s to language message", l)
+			if cleanupErr := s.ChannelMessageDelete(m.ChannelID, m.ID); cleanupErr != nil && !languageMessageMissing(cleanupErr) {
+				return errors.Wrapf(setupErr, "failed to remove incomplete language menu (%v)", cleanupErr)
+			}
+			return setupErr
+		}
+	}
+
 	languageMenuMu.Lock()
 	persistent.LangMSG = m.ID
 	persistent.PendingMenuDelete, persistent.PendingConfirmationDelete = "", ""
 	persistent.PendingConfirmationLookup = false
 	languageMenuMu.Unlock()
-
-	for l := range language.Languages {
-		err := s.MessageReactionAdd(m.ChannelID, m.ID, l)
-		if err != nil {
-			return errors.Wrapf(err, "while adding %s to language message", l)
-		}
-	}
 	return nil
 }
 
