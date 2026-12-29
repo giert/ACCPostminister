@@ -1,4 +1,4 @@
-package projektør
+package projektor
 
 type movie struct {
 	ID     int

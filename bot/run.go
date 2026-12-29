@@ -2,7 +2,6 @@ package bot
 
 import (
 	"ACCPostminister/language"
-	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -25,51 +24,53 @@ func Run(s *discordgo.Session) error {
 
 func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	// Ignore all messages created by the bot itself, or outside the set botchannel
-	if m.Author.ID == s.State.User.ID || (validChannelID(s, persistent.Botchannel) && persistent.Botchannel != m.ChannelID) {
+	if m.Author.ID == s.State.User.ID || (persistent.Botchannel != "" && persistent.Botchannel != m.ChannelID) {
 		return
 	}
 
-	if command := commands[m.Content]; command != nil {
-		err := s.MessageReactionAdd(m.ChannelID, m.ID, lang.Reaction)
-		if err != nil {
-			log.Printf("while reacting to command %s on channel %s: %v", m.Content, m.ChannelID, err)
-		}
+	cmd, ok := commands[m.Content]
+	if !ok {
+		return
+	}
 
-		resp, conf, adm := command(s, m)
-		msg, err := messageSend(s, m, resp, conf, adm)
-		if err != nil {
-			log.Printf("while sending response to command %s on channel %s: %v", m.Content, m.ChannelID, err)
-		}
-
-		if effect := effects[m.Content]; effect != nil {
-			err = effect(s, msg)
-			if err != nil {
+	var reply *discordgo.Message
+	actions := commandActions{
+		deny: func(text string) error {
+			_, err := s.ChannelMessageSend(m.ChannelID, text)
+			return err
+		},
+		reply: func() error {
+			if err := s.MessageReactionAdd(m.ChannelID, m.ID, lang.Reaction); err != nil {
+				log.Printf("while reacting to command %s on channel %s: %v", m.Content, m.ChannelID, err)
+			}
+			text, confirmation := cmd.response(s, m)
+			var err error
+			if confirmation {
+				reply, err = confirm(s, m.ChannelID, text)
+			} else {
+				reply, err = s.ChannelMessageSend(m.ChannelID, text)
+			}
+			return err
+		},
+		cleanup: func() {
+			if validMessageID(s, m.ChannelID, persistent.User) {
+				if err := s.ChannelMessageDelete(m.ChannelID, persistent.User); err != nil {
+					log.Printf("while deleting message %s: %v", persistent.User, err)
+				}
+			}
+			persistent.User = m.ID
+		},
+	}
+	if cmd.effect != nil {
+		actions.effect = func() {
+			if err := cmd.effect(s, reply); err != nil {
 				log.Printf("while processing effects of command %s on channel %s: %v", m.Content, m.ChannelID, err)
 			}
 		}
-
-		if validMessageID(s, m.ChannelID, persistent.User) {
-			err = s.ChannelMessageDelete(m.ChannelID, persistent.User)
-			if err != nil {
-				log.Printf("while deleting message %s: %v", persistent.User, err)
-			}
-		}
-
-		persistent.User = m.ID
 	}
-}
-
-func messageSend(s *discordgo.Session, m *discordgo.MessageCreate, message string, isConfirmation bool, requiresAdmin bool) (*discordgo.Message, error) {
-	if requiresAdmin && !isAdmin(m.Author) {
-		message = lang.AdminError
-		isConfirmation = true
+	if err := dispatchCommand(cmd.adminOnly, m.Author.ID, persistent.AdminUsers, lang.AdminError, actions); err != nil {
+		log.Printf("while sending response to command %s on channel %s: %v", m.Content, m.ChannelID, err)
 	}
-
-	if isConfirmation {
-		return confirm(s, m.ChannelID, message)
-	}
-
-	return s.ChannelMessageSend(m.ChannelID, message)
 }
 
 func messageReactionAdd(s *discordgo.Session, r *discordgo.MessageReactionAdd) {
@@ -85,7 +86,7 @@ func messageReactionAdd(s *discordgo.Session, r *discordgo.MessageReactionAdd) {
 	}
 
 	if r.MessageID == persistent.Role {
-		err := rolechange(s, r.MessageReaction, lang.Role.ConfirmAdd)
+		err := rolechange(s, r.MessageReaction, s.GuildMemberRoleAdd, lang.Role.ConfirmAdd)
 		if err != nil {
 			log.Printf("while processing reaction on channel %s: %v", r.ChannelID, err)
 		}
@@ -100,7 +101,7 @@ func langchg(s *discordgo.Session, r *discordgo.MessageReactionAdd) (err error) 
 		return err
 	}
 
-	_, err = confirm(s, r.ChannelID, fmt.Sprintf(lang.Language.ConfirmChange+persistent.Language))
+	_, err = confirm(s, r.ChannelID, lang.Language.ConfirmChange+persistent.Language)
 	if err != nil {
 		return err
 	}
@@ -118,7 +119,7 @@ func messageReactionRemove(s *discordgo.Session, r *discordgo.MessageReactionRem
 		return
 	}
 
-	err := rolechange(s, r.MessageReaction, lang.Role.ConfirmRemove)
+	err := rolechange(s, r.MessageReaction, s.GuildMemberRoleRemove, lang.Role.ConfirmRemove)
 	if err != nil {
 		log.Printf("while processing reaction on channel %s: %v", r.ChannelID, err)
 	}

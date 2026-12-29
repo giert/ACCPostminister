@@ -7,18 +7,6 @@ import (
 	"github.com/pkg/errors"
 )
 
-var effects = map[string]func(*discordgo.Session, *discordgo.Message) error{}
-
-func initEffects() {
-	effects = map[string]func(*discordgo.Session, *discordgo.Message) error{
-		lang.BotChannel.Command:      setBotchannel,
-		lang.UnsetBotChannel.Command: unsetBotchannel,
-		lang.Cleanse.Command:         cleansing,
-		lang.Language.Command:        languageReactions,
-		lang.Role.Command:            roleReactions,
-	}
-}
-
 func setBotchannel(s *discordgo.Session, m *discordgo.Message) error {
 	persistent.Botchannel = m.ChannelID
 	err := botchannelHelpMessage(s)

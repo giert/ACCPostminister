@@ -8,6 +8,17 @@ import (
 	"github.com/pkg/errors"
 )
 
+func configureSession(s *discordgo.Session) {
+	// Text commands need Message Content enabled for the application as well.
+	s.Identify.Intents = discordgo.IntentGuilds |
+		discordgo.IntentGuildMessages | discordgo.IntentGuildMessageReactions |
+		discordgo.IntentDirectMessages | discordgo.IntentDirectMessageReactions |
+		discordgo.IntentMessageContent
+	s.AddHandler(messageCreate)
+	s.AddHandler(messageReactionAdd)
+	s.AddHandler(messageReactionRemove)
+}
+
 func Startup() (*discordgo.Session, error) {
 	token, err := ioutil.ReadFile("token.txt")
 	if err != nil {
@@ -19,9 +30,7 @@ func Startup() (*discordgo.Session, error) {
 		return nil, errors.Wrap(err, "while creating Discord session")
 	}
 
-	s.AddHandler(messageCreate)
-	s.AddHandler(messageReactionAdd)
-	s.AddHandler(messageReactionRemove)
+	configureSession(s)
 
 	err = s.Open()
 	if err != nil {
@@ -46,7 +55,6 @@ func Startup() (*discordgo.Session, error) {
 	}
 
 	initCommands()
-	initEffects()
 
 	return s, nil
 }

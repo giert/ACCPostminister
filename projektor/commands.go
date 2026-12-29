@@ -1,4 +1,4 @@
-package projektør
+package projektor
 
 import (
 	"ACCPostminister/datastore"

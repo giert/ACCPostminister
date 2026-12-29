@@ -84,20 +84,6 @@ func validChannelID(s *discordgo.Session, channelID string) bool {
 	return channelID != "" || ch != nil || err == nil
 }
 
-func isAdmin(u *discordgo.User) bool {
-	if len(persistent.AdminUsers) == 0 {
-		return true
-	}
-
-	for _, a := range persistent.AdminUsers {
-		if a == u.ID {
-			return true
-		}
-	}
-	
-	return false
-}
-
 func botchannelHelpMessage(s *discordgo.Session) error {
 	if !validChannelID(s, persistent.Botchannel) || validMessageID(s, persistent.Botchannel, persistent.Help) {
 		return nil

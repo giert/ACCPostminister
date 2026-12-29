@@ -3,10 +3,11 @@ package bot
 import (
 	"fmt"
 
-	"github.com/pkg/errors"
-
 	"github.com/bwmarrin/discordgo"
+	"github.com/pkg/errors"
 )
+
+type roleAction func(guildID, userID, roleID string, options ...discordgo.RequestOption) error
 
 var roles = []struct {
 	Name  string
@@ -18,31 +19,26 @@ func initRoles(filename string) error {
 	return errors.Wrap(err, "while reading from file")
 }
 
-func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, action string) (err error) {
-	rl := ""
-	if action == lang.Role.ConfirmAdd {
-		rl, err = doRolechange(s, r, s.GuildMemberRoleAdd)
-	} else {
-		rl, err = doRolechange(s, r, s.GuildMemberRoleRemove)
-	}
+func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, action roleAction, confirmation string) error {
+	rl, err := doRolechange(s, r, action)
 	if err != nil {
-		return
+		return err
 	}
 
 	usr, err := s.GuildMember(r.GuildID, r.UserID)
 	if err != nil {
-		return
+		return err
 	}
 
-	_, err = confirm(s, r.ChannelID, fmt.Sprintf(action, usr.User.Username, rl))
+	_, err = confirm(s, r.ChannelID, fmt.Sprintf(confirmation, usr.User.Username, rl))
 	if err != nil {
 		return errors.Wrapf(err, "while changing roles for user %s", r.UserID)
 	}
 
-	return
+	return nil
 }
 
-func doRolechange(s *discordgo.Session, r *discordgo.MessageReaction, action func(guildID, userID, roleID string) error) (string, error) {
+func doRolechange(s *discordgo.Session, r *discordgo.MessageReaction, action roleAction) (string, error) {
 	for _, role := range roles {
 		if role.Emoji == r.Emoji.Name {
 			rl, err := getRole(s, r.GuildID, role.Name)
