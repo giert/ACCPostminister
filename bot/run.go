@@ -3,6 +3,7 @@ package bot
 import (
 	"ACCPostminister/language"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -134,8 +135,14 @@ func langchg(s *discordgo.Session, r *discordgo.MessageReactionAdd) error {
 		languageMenuMu.Unlock()
 		return nil
 	}
-	selectingMenu = id
 	confirmed := persistent.PendingMenuDelete == id
+	// An unrelated emoji must not supersede a selection awaiting its reply.
+	// Cleanup retries do not need to load the language again.
+	if !confirmed && language.Languages[r.Emoji.Name] == "" {
+		languageMenuMu.Unlock()
+		return fmt.Errorf("unknown language %q", r.Emoji.Name)
+	}
+	selectingMenu = id
 	previous := persistent.PendingConfirmationDelete
 	lookup := !confirmed || persistent.PendingConfirmationLookup
 	languageMenuMu.Unlock()
