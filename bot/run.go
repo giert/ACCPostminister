@@ -190,9 +190,6 @@ func applyLanguageSelection(s *discordgo.Session, r *discordgo.MessageReactionAd
 	if err != nil {
 		return "", err
 	}
-	if msg == nil || msg.ID == "" {
-		return "", errors.New("language confirmation returned no message ID")
-	}
 	return commitLanguage(selection, next, nextCommands, r.MessageID, msg.ID), nil
 }
 
