@@ -225,8 +225,13 @@ func TestMenuCompletionPreservesNewerRequest(t *testing.T) {
 	original := language.Languages
 	t.Cleanup(func() { language.Languages = original })
 	language.Languages = map[string]string{"second": "../testdata/second.json"}
-	for _, command := range []string{"language", "role"} {
-		t.Run(command, func(t *testing.T) {
+	for _, tc := range []struct{ command, timing string }{
+		{"language", "ack"}, {"role", "ack"},
+		{"language", "post"}, {"role", "post"},
+		{"language", "reaction"}, {"role", "reaction"},
+		{"language", "sequential"}, {"role", "sequential"},
+	} {
+		t.Run(tc.command+"/"+tc.timing, func(t *testing.T) {
 			var finishHelp func()
 			var cleanup []string
 			var assignments int
@@ -234,20 +239,29 @@ func TestMenuCompletionPreservesNewerRequest(t *testing.T) {
 				return offlineSession(t, func(req *http.Request) (*http.Response, error) {
 					action := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI)
 					switch action {
-					case "PUT channels/room/messages/open/reactions/ack/@me",
-						"PUT channels/room/messages/newer/reactions/ack/@me",
+					case "PUT channels/room/messages/open/reactions/ack/@me":
+						if tc.timing == "ack" {
+							finishHelp()
+						}
+					case "PUT channels/room/messages/newer/reactions/ack/@me",
 						"PUT channels/room/messages/next/reactions/ack/@me":
 					case "PUT channels/room/messages/menu/reactions/second/@me":
-						// Finish help before returning the final menu reaction.
-						finishHelp()
+						if tc.timing == "reaction" {
+							finishHelp()
+						}
 					case "POST channels/room/messages":
+						if reply == "menu" && tc.timing == "post" {
+							finishHelp()
+						}
 						return fakeResponse(200, `{"id":"`+reply+`","channel_id":"room"}`), nil
 					case "GET channels/room/messages/guide", "GET channels/room/messages/newer",
+						"GET channels/room/messages/prior", "GET channels/room/messages/open",
 						"GET channels/room/messages/pong":
 						id := strings.TrimPrefix(action, "GET channels/room/messages/")
 						cleanup = append(cleanup, "get "+id)
 						return fakeResponse(200, `{"id":"`+id+`"}`), nil
 					case "DELETE channels/room/messages/guide", "DELETE channels/room/messages/newer",
+						"DELETE channels/room/messages/prior", "DELETE channels/room/messages/open",
 						"DELETE channels/room/messages/pong", "DELETE channels/room/messages/menu":
 						cleanup = append(cleanup, "delete "+strings.TrimPrefix(action, "DELETE channels/room/messages/"))
 					case "GET channels/room/messages/menu":
@@ -279,12 +293,20 @@ func TestMenuCompletionPreservesNewerRequest(t *testing.T) {
 				}})
 			}
 			finishHelp = func() { run(help, "newer", "help") }
-			run(menu, "open", command)
-			if persistent.User != "newer" || persistent.Confirmation != "guide" || len(cleanup) != 0 {
+			var want []string
+			if tc.timing == "sequential" {
+				persistent.User = "prior"
+			}
+			run(menu, "open", tc.command)
+			if tc.timing == "sequential" {
+				finishHelp()
+				want = []string{"get prior", "delete prior", "get open", "delete open"}
+			}
+			if persistent.User != "newer" || persistent.Confirmation != "guide" || !reflect.DeepEqual(cleanup, want) {
 				t.Fatalf("menu completion: cleanup %v, state %+v", cleanup, persistent)
 			}
 			run(next, "next", "ping")
-			want := []string{"get guide", "delete guide", "get newer", "delete newer"}
+			want = append(want, "get guide", "delete guide", "get newer", "delete newer")
 			if persistent.User != "next" || persistent.Confirmation != "pong" || !reflect.DeepEqual(cleanup, want) {
 				t.Fatalf("next command: cleanup %v, state %+v", cleanup, persistent)
 			}
@@ -294,7 +316,7 @@ func TestMenuCompletionPreservesNewerRequest(t *testing.T) {
 			if persistent.User != "next" || persistent.Confirmation != "selected" {
 				t.Fatalf("menu selection: %+v", persistent)
 			}
-			if command == "language" {
+			if tc.command == "language" {
 				if persistent.Language != "second" || persistent.LangMSG != "" || assignments != 0 {
 					t.Fatalf("language selection: %+v, assignments %d", persistent, assignments)
 				}
