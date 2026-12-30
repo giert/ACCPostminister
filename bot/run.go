@@ -59,7 +59,8 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 	var reply *discordgo.Message
 	var effectErr error
-	var userBeforeHelp string
+	guardSetup := m.Content == lang.BotChannel.Command || m.Content == lang.Language.Command || roleCommand
+	var userBeforeSetup string
 	actions := commandActions{
 		deny: func(text string) error {
 			_, err := s.ChannelMessageSend(m.ChannelID, text)
@@ -107,9 +108,9 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			}
 			languageMenuMu.Lock()
 			previous := persistent.User
-			// Another set can replace the confirmation during help setup.
-			// A menu command replaces only the request.
-			if m.Content == lang.BotChannel.Command && (persistent.Confirmation != reply.ID || previous != userBeforeHelp) {
+			// A newer command can finish while help is being pinned or a
+			// menu is adding reactions. Only channel setup posts a confirmation.
+			if (guardSetup && previous != userBeforeSetup) || (m.Content == lang.BotChannel.Command && persistent.Confirmation != reply.ID) {
 				languageMenuMu.Unlock()
 				return
 			}
@@ -129,9 +130,9 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 	if cmd.effect != nil {
 		actions.effect = func() {
-			if m.Content == lang.BotChannel.Command {
+			if guardSetup {
 				languageMenuMu.Lock()
-				userBeforeHelp = persistent.User
+				userBeforeSetup = persistent.User
 				languageMenuMu.Unlock()
 			}
 			effectErr = cmd.effect(s, reply, request)
