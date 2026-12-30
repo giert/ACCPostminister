@@ -15,26 +15,54 @@ func TestMenuPostChannel(t *testing.T) {
 	original := language.Languages
 	t.Cleanup(func() { language.Languages = original })
 	language.Languages = map[string]string{"second": "../testdata/second.json"}
-	for _, tc := range []struct{ command, emoji, channel string }{
-		{"language", "second", "room"},
-		{"language", "second", "omitted"},
-		{"role", "one", "room"},
-		{"role", "one", "omitted"},
+	testMenuPostChannel(t, "language", "second")
+	testMenuPostChannel(t, "role", "one")
+}
+
+func testMenuPostChannel(t *testing.T, command, emoji string) {
+	t.Helper()
+	const ack, post = "PUT room/messages/request/reactions/ack/@me", "POST room/messages"
+	for _, tc := range []struct{ scenario, changeDuring, destination string }{
+		{"room", "", "room"},
+		{"omitted", "", "room"},
+		{"acknowledgement", ack, ""},
+		{"switched", post, "other"},
+		{"cleared", post, ""},
+		{"restored", post, "room"},
 	} {
-		t.Run(tc.command+"/"+tc.channel, func(t *testing.T) {
+		t.Run(command+"/"+tc.scenario, func(t *testing.T) {
 			var calls []string
-			reply := `{"id":"candidate","channel_id":"elsewhere"}`
+			candidateChannel := "elsewhere"
+			if tc.changeDuring != "" {
+				candidateChannel = "room"
+			}
+			retry := false
 			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
 				action := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI+"channels/")
 				calls = append(calls, action)
+				if !retry && action == tc.changeDuring {
+					// A newer command finishes before the original response returns.
+					if tc.destination == "room" {
+						changeBotChannel("")
+					}
+					changeBotChannel(tc.destination)
+					persistent.User, persistent.Confirmation = "newer", "notice"
+					persistent.LangMSG = "newer-menu"
+				}
 				switch action {
-				case "POST room/messages":
-					return fakeResponse(200, reply), nil
-				case "GET room/messages/previous":
-					return fakeResponse(200, `{"id":"previous","channel_id":"room"}`), nil
-				case "PUT room/messages/request/reactions/ack/@me",
-					"PUT room/messages/fresh/reactions/" + tc.emoji + "/@me",
-					"DELETE room/messages/previous":
+				case post:
+					if !retry {
+						return fakeResponse(200, `{"id":"candidate","channel_id":"`+candidateChannel+`"}`), nil
+					}
+					if tc.scenario == "omitted" {
+						return fakeResponse(200, `{"id":"fresh"}`), nil
+					}
+					return fakeResponse(200, `{"id":"fresh","channel_id":"room"}`), nil
+				case "GET room/messages/newer", "GET room/messages/previous":
+					id := strings.TrimPrefix(action, "GET room/messages/")
+					return fakeResponse(200, `{"id":"`+id+`","channel_id":"room"}`), nil
+				case ack, "PUT room/messages/fresh/reactions/" + emoji + "/@me",
+					"DELETE room/messages/previous", "DELETE room/messages/newer":
 					return fakeResponse(204, ""), nil
 				}
 				t.Fatal("unexpected request", action)
@@ -50,30 +78,37 @@ func TestMenuPostChannel(t *testing.T) {
 				Botchannel: "room", AdminUsers: []string{"admin"}, LangMSG: "original",
 				Language: "first", Confirmation: "prior", User: "previous",
 			}
-			if tc.command == "language" {
+			if command == "language" {
 				persistent.Role = "roles"
 			}
 			request := &discordgo.MessageCreate{Message: &discordgo.Message{
-				ID: "request", ChannelID: "room", Content: tc.command, Author: &discordgo.User{ID: "admin"},
+				ID: "request", ChannelID: "room", Content: command, Author: &discordgo.User{ID: "admin"},
 			}}
 			wantState := persistent
+			if tc.changeDuring != "" {
+				wantState.Botchannel = tc.destination
+				wantState.User, wantState.Confirmation, wantState.LangMSG = "newer", "notice", "newer-menu"
+			}
 			messageCreate(s, request)
-			messageReactionAdd(s, &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
-				UserID: "admin", ChannelID: "elsewhere", MessageID: "candidate", Emoji: discordgo.Emoji{Name: tc.emoji},
-			}})
-			want := []string{"PUT room/messages/request/reactions/ack/@me", "POST room/messages"}
+			want := []string{ack}
+			if tc.changeDuring != ack {
+				want = append(want, post)
+				messageReactionAdd(s, &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
+					UserID: "admin", ChannelID: candidateChannel, MessageID: "candidate", Emoji: discordgo.Emoji{Name: emoji},
+				}})
+			}
 			if !reflect.DeepEqual(calls, want) || !reflect.DeepEqual(persistent, wantState) {
-				t.Fatalf("wrong channel: calls %v, state %+v", calls, persistent)
+				t.Fatalf("rejected menu: calls %v, state %+v", calls, persistent)
 			}
 
-			calls, reply = nil, `{"id":"fresh","channel_id":"room"}`
-			if tc.channel == "omitted" {
-				reply = `{"id":"fresh"}`
-			}
+			changeBotChannel("room")
+			wantState.Botchannel = "room"
+			calls, retry = nil, true
 			messageCreate(s, request)
-			want = append(want, "PUT room/messages/fresh/reactions/"+tc.emoji+"/@me", "GET room/messages/previous", "DELETE room/messages/previous")
+			want = []string{ack, post, "PUT room/messages/fresh/reactions/" + emoji + "/@me",
+				"GET room/messages/" + wantState.User, "DELETE room/messages/" + wantState.User}
 			wantState.User = "request"
-			if tc.command == "language" {
+			if command == "language" {
 				wantState.LangMSG = "fresh"
 			} else {
 				wantState.Role = "fresh"
