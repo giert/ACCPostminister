@@ -221,6 +221,90 @@ func TestMenuReactionChannel(t *testing.T) {
 	}
 }
 
+func TestMenuCompletionPreservesNewerRequest(t *testing.T) {
+	original := language.Languages
+	t.Cleanup(func() { language.Languages = original })
+	language.Languages = map[string]string{"second": "../testdata/second.json"}
+	for _, command := range []string{"language", "role"} {
+		t.Run(command, func(t *testing.T) {
+			var finishHelp func()
+			var cleanup []string
+			var assignments int
+			session := func(reply string) *discordgo.Session {
+				return offlineSession(t, func(req *http.Request) (*http.Response, error) {
+					action := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI)
+					switch action {
+					case "PUT channels/room/messages/open/reactions/ack/@me",
+						"PUT channels/room/messages/newer/reactions/ack/@me",
+						"PUT channels/room/messages/next/reactions/ack/@me":
+					case "PUT channels/room/messages/menu/reactions/second/@me":
+						// Finish help before returning the final menu reaction.
+						finishHelp()
+					case "POST channels/room/messages":
+						return fakeResponse(200, `{"id":"`+reply+`","channel_id":"room"}`), nil
+					case "GET channels/room/messages/guide", "GET channels/room/messages/newer",
+						"GET channels/room/messages/pong":
+						id := strings.TrimPrefix(action, "GET channels/room/messages/")
+						cleanup = append(cleanup, "get "+id)
+						return fakeResponse(200, `{"id":"`+id+`"}`), nil
+					case "DELETE channels/room/messages/guide", "DELETE channels/room/messages/newer",
+						"DELETE channels/room/messages/pong", "DELETE channels/room/messages/menu":
+						cleanup = append(cleanup, "delete "+strings.TrimPrefix(action, "DELETE channels/room/messages/"))
+					case "GET channels/room/messages/menu":
+						return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nsecond - reader"}`), nil
+					case "GET guilds/group/roles":
+						return fakeResponse(200, `[{"id":"role","name":"reader"}]`), nil
+					case "PUT guilds/group/members/admin/roles/role":
+						assignments++
+					case "GET guilds/group/members/admin":
+						return fakeResponse(200, `{"user":{"username":"admin"}}`), nil
+					default:
+						t.Fatal("unexpected request", action)
+					}
+					return fakeResponse(204, ""), nil
+				})
+			}
+			menu, help, next, selection := session("menu"), session("guide"), session("pong"), session("selected")
+			l := testCommandLanguage()
+			l.Reaction, l.Help.Response = "ack", "instructions"
+			l.Language.Response, l.Role.Response, l.Role.ConfirmAdd = "choose", "Choose", "%s added %s"
+			if err := activateLanguage("first", l); err != nil {
+				t.Fatal(err)
+			}
+			roles = []struct{ Name, Emoji string }{{"reader", "second"}}
+			persistent = persistentData{Botchannel: "room", Language: "first", AdminUsers: []string{"admin"}}
+			run := func(s *discordgo.Session, id, content string) {
+				messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
+					ID: id, ChannelID: "room", Content: content, Author: &discordgo.User{ID: "admin"},
+				}})
+			}
+			finishHelp = func() { run(help, "newer", "help") }
+			run(menu, "open", command)
+			if persistent.User != "newer" || persistent.Confirmation != "guide" || len(cleanup) != 0 {
+				t.Fatalf("menu completion: cleanup %v, state %+v", cleanup, persistent)
+			}
+			run(next, "next", "ping")
+			want := []string{"get guide", "delete guide", "get newer", "delete newer"}
+			if persistent.User != "next" || persistent.Confirmation != "pong" || !reflect.DeepEqual(cleanup, want) {
+				t.Fatalf("next command: cleanup %v, state %+v", cleanup, persistent)
+			}
+			messageReactionAdd(selection, &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
+				UserID: "admin", ChannelID: "room", MessageID: "menu", GuildID: "group", Emoji: discordgo.Emoji{Name: "second"},
+			}})
+			if persistent.User != "next" || persistent.Confirmation != "selected" {
+				t.Fatalf("menu selection: %+v", persistent)
+			}
+			if command == "language" {
+				if persistent.Language != "second" || persistent.LangMSG != "" || assignments != 0 {
+					t.Fatalf("language selection: %+v, assignments %d", persistent, assignments)
+				}
+			} else if !activeRoleMessage("menu") || persistent.PendingRole != nil || assignments != 1 {
+				t.Fatalf("role selection: %+v, assignments %d", persistent, assignments)
+			}
+		})
+	}
+}
+
 func TestPendingRoleChannel(t *testing.T) {
 	const lookup, last = "GET/menu", "PUT/menu/reactions/two/@me"
 	for _, interrupt := range []string{lookup, last} {
