@@ -5,16 +5,16 @@ import (
 	"github.com/pkg/errors"
 )
 
-func postConfirmation(s *discordgo.Session, channelID string, message string) (*discordgo.Message, error) {
+func postCheckedMessage(s *discordgo.Session, channelID, message string) (*discordgo.Message, error) {
 	msg, err := s.ChannelMessageSend(channelID, message)
 	if err != nil {
-		return nil, errors.Wrap(err, "while sending confirmation message")
+		return nil, errors.Wrap(err, "while sending message")
 	}
 	if msg == nil || msg.ID == "" {
-		return nil, errors.New("confirmation returned no message ID")
+		return nil, errors.New("send returned no message ID")
 	}
 	if msg.ChannelID != "" && msg.ChannelID != channelID {
-		return nil, errors.New("confirmation returned a different channel")
+		return nil, errors.New("send returned a different channel")
 	}
 	return msg, nil
 }
@@ -27,7 +27,7 @@ func confirmWithChannelCheck(s *discordgo.Session, channelID, message string, ex
 	if expected != nil && (expected.id != channelID || *expected != configuredChannel()) {
 		return nil, errors.New("bot channel changed before confirmation")
 	}
-	msg, err := postConfirmation(s, channelID, message)
+	msg, err := postCheckedMessage(s, channelID, message)
 	if err != nil {
 		return nil, err
 	}

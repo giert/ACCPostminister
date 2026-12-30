@@ -11,6 +11,80 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+func TestMenuPostChannel(t *testing.T) {
+	original := language.Languages
+	t.Cleanup(func() { language.Languages = original })
+	language.Languages = map[string]string{"second": "../testdata/second.json"}
+	for _, tc := range []struct{ command, emoji, channel string }{
+		{"language", "second", "room"},
+		{"language", "second", "omitted"},
+		{"role", "one", "room"},
+		{"role", "one", "omitted"},
+	} {
+		t.Run(tc.command+"/"+tc.channel, func(t *testing.T) {
+			var calls []string
+			reply := `{"id":"candidate","channel_id":"elsewhere"}`
+			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+				action := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI+"channels/")
+				calls = append(calls, action)
+				switch action {
+				case "POST room/messages":
+					return fakeResponse(200, reply), nil
+				case "GET room/messages/previous":
+					return fakeResponse(200, `{"id":"previous","channel_id":"room"}`), nil
+				case "PUT room/messages/request/reactions/ack/@me",
+					"PUT room/messages/fresh/reactions/" + tc.emoji + "/@me",
+					"DELETE room/messages/previous":
+					return fakeResponse(204, ""), nil
+				}
+				t.Fatal("unexpected request", action)
+				return nil, nil
+			})
+			l := testCommandLanguage()
+			l.Reaction, l.Language.Response, l.Role.Response = "ack", "Languages", "Roles"
+			if err := activateLanguage("first", l); err != nil {
+				t.Fatal(err)
+			}
+			roles = []struct{ Name, Emoji string }{{"reader", "one"}}
+			persistent = persistentData{
+				Botchannel: "room", AdminUsers: []string{"admin"}, LangMSG: "original",
+				Language: "first", Confirmation: "prior", User: "previous",
+			}
+			if tc.command == "language" {
+				persistent.Role = "roles"
+			}
+			request := &discordgo.MessageCreate{Message: &discordgo.Message{
+				ID: "request", ChannelID: "room", Content: tc.command, Author: &discordgo.User{ID: "admin"},
+			}}
+			wantState := persistent
+			messageCreate(s, request)
+			messageReactionAdd(s, &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
+				UserID: "admin", ChannelID: "elsewhere", MessageID: "candidate", Emoji: discordgo.Emoji{Name: tc.emoji},
+			}})
+			want := []string{"PUT room/messages/request/reactions/ack/@me", "POST room/messages"}
+			if !reflect.DeepEqual(calls, want) || !reflect.DeepEqual(persistent, wantState) {
+				t.Fatalf("wrong channel: calls %v, state %+v", calls, persistent)
+			}
+
+			calls, reply = nil, `{"id":"fresh","channel_id":"room"}`
+			if tc.channel == "omitted" {
+				reply = `{"id":"fresh"}`
+			}
+			messageCreate(s, request)
+			want = append(want, "PUT room/messages/fresh/reactions/"+tc.emoji+"/@me", "GET room/messages/previous", "DELETE room/messages/previous")
+			wantState.User = "request"
+			if tc.command == "language" {
+				wantState.LangMSG = "fresh"
+			} else {
+				wantState.Role = "fresh"
+			}
+			if !reflect.DeepEqual(calls, want) || !reflect.DeepEqual(persistent, wantState) {
+				t.Fatalf("retry: calls %v, state %+v", calls, persistent)
+			}
+		})
+	}
+}
+
 func TestLanguageMenuSetupFailure(t *testing.T) {
 	original := language.Languages
 	t.Cleanup(func() { language.Languages = original })
