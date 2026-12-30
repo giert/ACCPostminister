@@ -197,14 +197,31 @@ func (h helpSnapshot) lookup(s *discordgo.Session) (*discordgo.Message, error) {
 	return msg, nil
 }
 
+// Only one set command posts or pins help for a given channel revision.
+// Unset and a subsequent set must not wait for an old response.
+var activeHelpSetup channelSnapshot // guarded by languageMenuMu
+
 func botchannelHelpMessage(s *discordgo.Session, channel channelSnapshot) error {
-	help := savedHelp()
+	languageMenuMu.Lock()
+	help := savedHelpLocked()
 	if help.channel != channel {
+		languageMenuMu.Unlock()
 		return errHelpChanged
 	}
-	if channel.id == "" {
+	if channel.id == "" || activeHelpSetup == channel {
+		languageMenuMu.Unlock()
 		return nil
 	}
+	activeHelpSetup = channel
+	languageMenuMu.Unlock()
+	defer func() {
+		languageMenuMu.Lock()
+		if activeHelpSetup == channel {
+			activeHelpSetup = channelSnapshot{}
+		}
+		languageMenuMu.Unlock()
+	}()
+
 	message, err := help.lookup(s)
 	if err != nil {
 		return err
