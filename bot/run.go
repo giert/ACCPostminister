@@ -73,12 +73,13 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			text, confirmation := cmd.response(s, m)
 			if confirmation {
 				reply, err = confirmWithChannelCheck(s, m.ChannelID, text, cleanseChannel)
-				// Setting the channel must not clear it when the reply omits the destination.
-				if err == nil && m.Content == lang.BotChannel.Command && reply.ChannelID == "" {
-					reply.ChannelID = m.ChannelID
-				}
 			} else {
-				reply, err = s.ChannelMessageSend(m.ChannelID, text)
+				reply, err = postCheckedMessage(s, m.ChannelID, text)
+			}
+			// Menus and channel setup use the request destination when the
+			// response omits it. Cleanse still requires an explicit channel.
+			if err == nil && reply.ChannelID == "" && (!confirmation || m.Content == lang.BotChannel.Command) {
+				reply.ChannelID = m.ChannelID
 			}
 			return err
 		},
@@ -215,7 +216,7 @@ func applyLanguageSelection(s *discordgo.Session, r *discordgo.MessageReactionAd
 		return "", err
 	}
 
-	msg, err := postConfirmation(s, r.ChannelID, next.Language.ConfirmChange+selection)
+	msg, err := postCheckedMessage(s, r.ChannelID, next.Language.ConfirmChange+selection)
 	if err != nil {
 		return "", err
 	}
