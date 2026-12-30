@@ -16,8 +16,9 @@ import (
 
 var lang = language.Language{}
 var commandMu sync.RWMutex
-var languageMenuMu sync.Mutex // protects shared menu, channel, confirmation and request IDs
-var roleSetupMu sync.Mutex    // serialize role commands from posting through activation
+var languageMenuMu sync.Mutex   // protects shared menu, channel, confirmation and request IDs
+var savedRequestSequence uint64 // guarded by languageMenuMu alongside persistent.User
+var roleSetupMu sync.Mutex      // serialize role commands from posting through activation
 var selectingMenu string
 
 func Run(s *discordgo.Session) error {
@@ -59,24 +60,12 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 	var reply *discordgo.Message
 	var effectErr error
-	menuCommand := roleCommand || m.Content == lang.Language.Command
-	guardSetup := menuCommand || m.Content == lang.BotChannel.Command
-	var userBeforeSetup string
-	rememberRequest := func() {
-		languageMenuMu.Lock()
-		userBeforeSetup = persistent.User
-		languageMenuMu.Unlock()
-	}
 	actions := commandActions{
 		deny: func(text string) error {
 			_, err := s.ChannelMessageSend(m.ChannelID, text)
 			return err
 		},
 		reply: func() error {
-			// A newer command can finish during the acknowledgement or menu post.
-			if menuCommand {
-				rememberRequest()
-			}
 			if err := s.MessageReactionAdd(m.ChannelID, m.ID, lang.Reaction); err != nil {
 				log.Printf("while reacting to command %s on channel %s: %v", m.Content, m.ChannelID, err)
 			}
@@ -117,18 +106,20 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 				return
 			}
 			languageMenuMu.Lock()
+			// A different request may have finished while this one was posting.
+			// Only a newer request can supersede this one.
+			if request.sequence < savedRequestSequence || (expectedChannel != nil && !expectedChannel.currentLocked()) ||
+				(m.Content == lang.BotChannel.Command && persistent.Confirmation != reply.ID) {
+				languageMenuMu.Unlock()
+				return
+			}
 			previous := persistent.User
-			// Channel setup must still own its confirmation as well as the request.
-			if (guardSetup && previous != userBeforeSetup) || (m.Content == lang.BotChannel.Command && persistent.Confirmation != reply.ID) {
-				languageMenuMu.Unlock()
-				return
-			}
-			if previous == request.id || (expectedChannel != nil && !expectedChannel.currentLocked()) {
-				languageMenuMu.Unlock()
-				return
-			}
 			persistent.User = request.id
+			savedRequestSequence = request.sequence
 			languageMenuMu.Unlock()
+			if previous == request.id {
+				return
+			}
 			if err := deleteStoredMessage(s, m.ChannelID, previous, expectedChannel); err != nil {
 				log.Printf("while cleaning up previous request: %v", err)
 			}
@@ -139,9 +130,6 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 	if cmd.effect != nil {
 		actions.effect = func() {
-			if m.Content == lang.BotChannel.Command {
-				rememberRequest()
-			}
 			effectErr = cmd.effect(s, reply, request)
 			if effectErr != nil {
 				log.Printf("while processing effects of command %s on channel %s: %v", m.Content, m.ChannelID, effectErr)

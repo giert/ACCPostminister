@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"ACCPostminister/language"
@@ -401,6 +402,91 @@ func testDelayedLanguageMenuPost(t *testing.T) {
 			}
 			if !reflect.DeepEqual(persistent, want) || strings.Join(effects, ",") != tc.wantEffects {
 				t.Fatalf("active %q, request %q, effects %v", persistent.LangMSG, persistent.User, effects)
+			}
+		})
+	}
+}
+
+func TestLanguageMenuRequestCleanup(t *testing.T) {
+	original := language.Languages
+	t.Cleanup(func() { language.Languages = original })
+	language.Languages = map[string]string{"second": "../testdata/second.json"}
+	for _, tc := range []struct {
+		name            string
+		failSecond      bool
+		latest, cleanup string
+	}{
+		{"both posted", false, "second", "second GET/first,second DELETE/first,next GET/second,next DELETE/second"},
+		{"second post failed", true, "first", "next GET/first,next DELETE/first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posted, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			finishFirst := sync.OnceFunc(func() {
+				close(release)
+				<-done
+			})
+			var cleanup []string
+			session := func(id string) *discordgo.Session {
+				return offlineSession(t, func(req *http.Request) (*http.Response, error) {
+					action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+					switch action {
+					case "PUT/" + id + "/reactions/ack/@me", "PUT/menu-" + id + "/reactions/second/@me":
+					case "POST":
+						switch id {
+						case "first":
+							close(posted)
+							<-release
+						case "second":
+							// Both posts are in flight. Finish the first command before replying.
+							finishFirst()
+							if tc.failSecond {
+								return fakeResponse(403, `{"code":50013}`), nil
+							}
+						case "next":
+							return fakeResponse(200, `{"id":"pong"}`), nil
+						}
+						return fakeResponse(200, `{"id":"menu-`+id+`"}`), nil
+					case "GET/first", "GET/second":
+						cleanup = append(cleanup, id+" "+action)
+						return fakeResponse(200, `{"id":"`+strings.TrimPrefix(action, "GET/")+`"}`), nil
+					case "DELETE/first", "DELETE/second":
+						cleanup = append(cleanup, id+" "+action)
+					default:
+						t.Error("unexpected request", action)
+					}
+					return fakeResponse(204, ""), nil
+				})
+			}
+			first, second, next := session("first"), session("second"), session("next")
+			l := testCommandLanguage()
+			l.Reaction, l.Language.Response = "ack", "choose"
+			if err := activateLanguage("first", l); err != nil {
+				t.Fatal(err)
+			}
+			persistent = persistentData{Botchannel: "room", AdminUsers: []string{"admin"}, Role: "roles"}
+			run := func(s *discordgo.Session, id, command string) {
+				messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
+					ID: id, ChannelID: "room", Content: command, Author: &discordgo.User{ID: "admin"},
+				}})
+			}
+			go func() {
+				defer close(done)
+				run(first, "first", "language")
+			}()
+			defer finishFirst()
+			select {
+			case <-posted:
+			case <-done:
+				t.Fatal("first menu never posted")
+			}
+			run(second, "second", "language")
+			if persistent.User != tc.latest || persistent.LangMSG != "menu-"+tc.latest {
+				t.Errorf("saved request %q, active menu %q", persistent.User, persistent.LangMSG)
+			}
+			run(next, "next", "ping")
+			if strings.Join(cleanup, ",") != tc.cleanup || persistent.User != "next" || persistent.Confirmation != "pong" ||
+				persistent.LangMSG != "menu-"+tc.latest || persistent.Role != "roles" {
+				t.Fatalf("cleanup %v, state %+v", cleanup, persistent)
 			}
 		})
 	}
