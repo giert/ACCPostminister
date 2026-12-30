@@ -50,6 +50,10 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 		defer roleSetupMu.Unlock()
 	}
 
+	var cleanseChannel *channelSnapshot
+	if m.Content == lang.Cleanse.Command {
+		cleanseChannel = &channel
+	}
 	var reply *discordgo.Message
 	actions := commandActions{
 		deny: func(text string) error {
@@ -68,7 +72,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			}
 			text, confirmation := cmd.response(s, m)
 			if confirmation {
-				reply, err = confirm(s, m.ChannelID, text)
+				reply, err = confirmWithChannelCheck(s, m.ChannelID, text, cleanseChannel)
 			} else {
 				reply, err = s.ChannelMessageSend(m.ChannelID, text)
 			}
@@ -78,7 +82,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			// A stale cleanse must not remove or replace a newer command's request.
 			languageMenuMu.Lock()
 			previous := persistent.User
-			if previous == m.ID || (m.Content == lang.Cleanse.Command && !channel.currentLocked()) {
+			if previous == m.ID || (cleanseChannel != nil && !cleanseChannel.currentLocked()) {
 				languageMenuMu.Unlock()
 				return
 			}

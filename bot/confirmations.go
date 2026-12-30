@@ -17,13 +17,25 @@ func postConfirmation(s *discordgo.Session, channelID string, message string) (*
 }
 
 func confirm(s *discordgo.Session, channelID string, message string) (*discordgo.Message, error) {
+	return confirmWithChannelCheck(s, channelID, message, nil)
+}
+
+func confirmWithChannelCheck(s *discordgo.Session, channelID, message string, expected *channelSnapshot) (*discordgo.Message, error) {
+	if expected != nil && (expected.id != channelID || *expected != configuredChannel()) {
+		return nil, errors.New("bot channel changed before confirmation")
+	}
 	msg, err := postConfirmation(s, channelID, message)
 	if err != nil {
 		return nil, err
 	}
 
-	// Keep the posted reply even if cleanup fails. Only clean up its predecessor.
+	// Check and save under the same lock so a channel change during the
+	// send cannot cause a newer confirmation to be replaced or deleted.
 	languageMenuMu.Lock()
+	if expected != nil && !expected.currentLocked() {
+		languageMenuMu.Unlock()
+		return nil, errors.New("bot channel changed during confirmation")
+	}
 	previous := persistent.Confirmation
 	persistent.Confirmation = msg.ID
 	languageMenuMu.Unlock()
