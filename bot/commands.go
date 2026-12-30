@@ -83,7 +83,8 @@ func unsetBotChannel(_ *discordgo.Session, _ *discordgo.MessageCreate) (response
 func checkCleanseChannel(s *discordgo.Session, channelID string) string {
 	// messageCreate already filtered other channels. Check the configuration
 	// again after the lookup in case the channel was unset while it ran.
-	if persistent.Botchannel != "" && verifyChannel(s, channelID) == nil && channelID == persistent.Botchannel {
+	channel := configuredChannel()
+	if channel.id != "" && channel.id == channelID && verifyChannel(s, channelID) == nil && configuredChannel() == channel {
 		return ""
 	}
 	if strings.TrimSpace(lang.Cleanse.Error) != "" {

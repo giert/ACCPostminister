@@ -11,6 +11,85 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+func TestCleanseChannelChangedDuringHistory(t *testing.T) {
+	for _, tc := range []struct{ name, channel string }{
+		{"cleared", ""},
+		{"switched", "elsewhere"},
+		{"cleared and restored", "room"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			request, reply := "stale", "first"
+			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+				endpoint, _, _ := strings.Cut(req.URL.String(), "?")
+				key := req.Method + " " + strings.TrimPrefix(endpoint, discordgo.EndpointAPI+"channels/")
+				calls = append(calls, key)
+				switch key {
+				case "GET room":
+					return fakeResponse(200, `{"id":"room"}`), nil
+				case "POST room/messages":
+					return fakeResponse(200, `{"id":"`+reply+`","channel_id":"room"}`), nil
+				case "GET room/messages":
+					if request == "stale" {
+						// A newer command finished while this history read was pending.
+						if tc.channel == "room" {
+							changeBotChannel("")
+						}
+						changeBotChannel(tc.channel)
+						persistent.User, persistent.Confirmation = "newer", "notice"
+						return fakeResponse(200, `[{"id":"ordinary"},{"id":"newer"}]`), nil
+					}
+					return fakeResponse(200, `[
+						{"id":"ordinary"},{"id":"help"},{"id":"language"},{"id":"roles"},
+						{"id":"pending"},{"id":"newer"},{"id":"retry"},{"id":"fresh"}
+					]`), nil
+				case "GET room/messages/newer", "GET room/messages/notice":
+					return fakeResponse(200, `{"id":"`+strings.TrimPrefix(key, "GET room/messages/")+`","channel_id":"room"}`), nil
+				case "PUT room/messages/" + request + "/reactions/ack/@me",
+					"DELETE room/messages/notice", "DELETE room/messages/ordinary", "DELETE room/messages/newer":
+					return fakeResponse(204, ""), nil
+				}
+				t.Fatalf("unexpected request %s", key)
+				return nil, nil
+			})
+			l := testCommandLanguage()
+			l.Reaction, l.Cleanse.Response = "ack", "cleaning"
+			if err := activateLanguage("test", l); err != nil {
+				t.Fatal(err)
+			}
+			persistent = persistentData{
+				Botchannel: "room", AdminUsers: []string{"admin"}, Help: "help", LangMSG: "language", Role: "roles",
+				PendingRole: &roleMenuSetup{MessageID: "pending", ChannelID: "room", Count: 2, Next: 1},
+			}
+			run := func() {
+				messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
+					ID: request, ChannelID: "room", Content: "clean", Author: &discordgo.User{ID: "admin"},
+				}})
+			}
+			want := persistent
+			pending := *persistent.PendingRole
+			want.PendingRole = &pending
+			want.Botchannel, want.User, want.Confirmation = tc.channel, "newer", "notice"
+			run()
+			expected := []string{"GET room", "PUT room/messages/stale/reactions/ack/@me", "POST room/messages", "GET room/messages"}
+			if !slices.Equal(calls, expected) || !reflect.DeepEqual(persistent, want) {
+				t.Errorf("stale command: calls %v, state %+v", calls, persistent)
+			}
+
+			changeBotChannel("room")
+			request, reply, calls = "retry", "fresh", nil
+			run()
+			expected = []string{"GET room", "PUT room/messages/retry/reactions/ack/@me", "POST room/messages",
+				"GET room/messages/notice", "DELETE room/messages/notice", "GET room/messages", "DELETE room/messages/ordinary",
+				"GET room/messages/newer", "DELETE room/messages/newer"}
+			want.Botchannel, want.User, want.Confirmation = "room", request, reply
+			if !slices.Equal(calls, expected) || !reflect.DeepEqual(persistent, want) {
+				t.Errorf("retry: calls %v, state %+v", calls, persistent)
+			}
+		})
+	}
+}
+
 func TestCleanseChannelVerification(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

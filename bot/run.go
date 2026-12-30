@@ -16,7 +16,7 @@ import (
 
 var lang = language.Language{}
 var commandMu sync.RWMutex
-var languageMenuMu sync.Mutex // protects menu state and the shared confirmation ID
+var languageMenuMu sync.Mutex // protects shared menu, channel, confirmation and request IDs
 var roleSetupMu sync.Mutex    // serialize role commands from posting through activation
 var selectingMenu string
 
@@ -32,7 +32,8 @@ func Run(s *discordgo.Session) error {
 
 func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	// Ignore all messages created by the bot itself, or outside the set botchannel
-	if m.Author.ID == s.State.User.ID || (persistent.Botchannel != "" && persistent.Botchannel != m.ChannelID) {
+	channel := configuredChannel()
+	if m.Author.ID == s.State.User.ID || (channel.id != "" && channel.id != m.ChannelID) {
 		return
 	}
 
@@ -74,13 +75,18 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			return err
 		},
 		cleanup: func() {
-			if persistent.User == m.ID {
+			// A stale cleanse must not remove or replace a newer command's request.
+			languageMenuMu.Lock()
+			previous := persistent.User
+			if previous == m.ID || (m.Content == lang.Cleanse.Command && !channel.currentLocked()) {
+				languageMenuMu.Unlock()
 				return
 			}
-			if err := deleteStoredMessage(s, m.ChannelID, persistent.User); err != nil {
+			persistent.User = m.ID
+			languageMenuMu.Unlock()
+			if err := deleteStoredMessage(s, m.ChannelID, previous); err != nil {
 				log.Printf("while cleaning up previous request: %v", err)
 			}
-			persistent.User = m.ID
 		},
 	}
 	if cmd.check != nil {
