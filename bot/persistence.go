@@ -51,13 +51,19 @@ func configuredChannel() channelSnapshot {
 	return channelSnapshot{persistent.Botchannel, channelRevision}
 }
 
-func changeBotChannel(id string) {
+// Keep this command's own channel change distinct from a concurrent one.
+func (c *channelSnapshot) changeTo(id string) error {
 	languageMenuMu.Lock()
 	defer languageMenuMu.Unlock()
+	if !c.currentLocked() {
+		return errors.New("bot channel changed during channel setup")
+	}
 	if persistent.Botchannel != id {
 		persistent.Botchannel = id
 		channelRevision++
+		*c = channelSnapshot{id, channelRevision}
 	}
+	return nil
 }
 
 func (p *persistentData) contains(messageID string) bool {
@@ -138,12 +144,50 @@ func verifyChannel(s *discordgo.Session, channelID string) error {
 	return nil
 }
 
-func lookupHelpMessage(s *discordgo.Session, channelID string) (*discordgo.Message, error) {
-	if err := verifyChannel(s, channelID); err != nil {
+// The saved post and its pending pin belong to the same channel revision.
+type helpSnapshot struct {
+	channel channelSnapshot
+	id      string
+	pending bool
+}
+
+func savedHelp() helpSnapshot {
+	languageMenuMu.Lock()
+	defer languageMenuMu.Unlock()
+	return savedHelpLocked()
+}
+
+func savedHelpLocked() helpSnapshot {
+	return helpSnapshot{channelSnapshot{persistent.Botchannel, channelRevision}, persistent.Help, persistent.PendingHelpPin}
+}
+
+var errHelpChanged = errors.New("bot channel or help message changed during setup")
+
+// A late failure must not authorize cleanup of another command's state.
+func (h helpSnapshot) check(err error) error {
+	if savedHelp() != h {
+		return errHelpChanged
+	}
+	return err
+}
+
+func (h *helpSnapshot) save(id string, pending bool) error {
+	languageMenuMu.Lock()
+	defer languageMenuMu.Unlock()
+	if savedHelpLocked() != *h {
+		return errHelpChanged
+	}
+	persistent.Help, persistent.PendingHelpPin = id, pending
+	h.id, h.pending = id, pending
+	return nil
+}
+
+func (h helpSnapshot) lookup(s *discordgo.Session) (*discordgo.Message, error) {
+	if err := h.check(verifyChannel(s, h.channel.id)); err != nil {
 		return nil, err
 	}
-	msg, err := lookupStoredMessage(s, channelID, persistent.Help)
-	if err != nil || msg == nil {
+	msg, err := lookupStoredMessage(s, h.channel.id, h.id)
+	if err := h.check(err); err != nil || msg == nil {
 		return nil, err
 	}
 	// Older startup discovery could save an unrelated user's message.
@@ -153,57 +197,55 @@ func lookupHelpMessage(s *discordgo.Session, channelID string) (*discordgo.Messa
 	return msg, nil
 }
 
-func botchannelHelpMessage(s *discordgo.Session) error {
-	channelID := configuredChannel().id
-	if channelID == "" {
+func botchannelHelpMessage(s *discordgo.Session, channel channelSnapshot) error {
+	help := savedHelp()
+	if help.channel != channel {
+		return errHelpChanged
+	}
+	if channel.id == "" {
 		return nil
 	}
-	message, err := lookupHelpMessage(s, channelID)
+	message, err := help.lookup(s)
 	if err != nil {
 		return err
 	}
 	if message == nil {
-		message, err = s.ChannelMessageSend(channelID, lang.Help.Response+lang.GetHelpStrings())
+		message, err = postCheckedMessage(s, channel.id, lang.Help.Response+lang.GetHelpStrings())
 		if err != nil {
-			return err
-		}
-		if message == nil || message.ID == "" || (message.ChannelID != "" && message.ChannelID != channelID) {
-			return errors.New("invalid help message response")
+			return help.check(err)
 		}
 		// Save the post before pinning so a retry cannot post a second copy.
-		languageMenuMu.Lock()
-		persistent.Help = message.ID
-		languageMenuMu.Unlock()
-		persistent.PendingHelpPin = true
-	}
-	if persistent.PendingHelpPin && !message.Pinned {
-		if err := s.ChannelMessagePin(channelID, message.ID); err != nil {
+		if err := help.save(message.ID, true); err != nil {
 			return err
 		}
 	}
-	persistent.PendingHelpPin = false
-	return nil
-}
-
-func botchannelHelpMessageDelete(s *discordgo.Session) error {
-	channelID := configuredChannel().id
-	if channelID == "" || persistent.Help == "" {
+	if !help.pending {
 		return nil
 	}
-	msg, err := lookupHelpMessage(s, channelID)
+	if !message.Pinned {
+		if err := s.ChannelMessagePin(channel.id, message.ID); err != nil {
+			return help.check(err)
+		}
+	}
+	return help.save(message.ID, false)
+}
+
+func botchannelHelpMessageDelete(s *discordgo.Session, channel channelSnapshot) error {
+	help := savedHelp()
+	if help.channel != channel {
+		return errHelpChanged
+	}
+	if channel.id == "" || help.id == "" {
+		return nil
+	}
+	msg, err := help.lookup(s)
 	if err != nil {
 		return err
 	}
 	if msg != nil {
-		if err := deleteFoundMessage(s, channelID, msg.ID); err != nil {
-			return err
+		if err := deleteFoundMessage(s, channel.id, msg.ID); err != nil {
+			return help.check(err)
 		}
 	}
-
-	languageMenuMu.Lock()
-	persistent.Help = ""
-	languageMenuMu.Unlock()
-	persistent.PendingHelpPin = false
-
-	return nil
+	return help.save("", false)
 }

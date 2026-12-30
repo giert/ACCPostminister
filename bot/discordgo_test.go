@@ -43,6 +43,14 @@ func fakeResponse(status int, body string) *http.Response {
 	}
 }
 
+// Simulate a competing channel command inside a fake response.
+func changeBotChannel(id string) {
+	channel := configuredChannel()
+	if err := channel.changeTo(id); err != nil {
+		panic(err)
+	}
+}
+
 func TestDiscordGoIntents(t *testing.T) {
 	s := offlineSession(t, func(*http.Request) (*http.Response, error) {
 		t.Fatal("session configuration attempted a request")
