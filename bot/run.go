@@ -59,14 +59,24 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 	var reply *discordgo.Message
 	var effectErr error
-	guardSetup := m.Content == lang.BotChannel.Command || m.Content == lang.Language.Command || roleCommand
+	menuCommand := roleCommand || m.Content == lang.Language.Command
+	guardSetup := menuCommand || m.Content == lang.BotChannel.Command
 	var userBeforeSetup string
+	rememberRequest := func() {
+		languageMenuMu.Lock()
+		userBeforeSetup = persistent.User
+		languageMenuMu.Unlock()
+	}
 	actions := commandActions{
 		deny: func(text string) error {
 			_, err := s.ChannelMessageSend(m.ChannelID, text)
 			return err
 		},
 		reply: func() error {
+			// A newer command can finish during the acknowledgement or menu post.
+			if menuCommand {
+				rememberRequest()
+			}
 			if err := s.MessageReactionAdd(m.ChannelID, m.ID, lang.Reaction); err != nil {
 				log.Printf("while reacting to command %s on channel %s: %v", m.Content, m.ChannelID, err)
 			}
@@ -108,8 +118,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			}
 			languageMenuMu.Lock()
 			previous := persistent.User
-			// A newer command can finish while help is being pinned or a
-			// menu is adding reactions. Only channel setup posts a confirmation.
+			// Channel setup must still own its confirmation as well as the request.
 			if (guardSetup && previous != userBeforeSetup) || (m.Content == lang.BotChannel.Command && persistent.Confirmation != reply.ID) {
 				languageMenuMu.Unlock()
 				return
@@ -130,10 +139,8 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 	if cmd.effect != nil {
 		actions.effect = func() {
-			if guardSetup {
-				languageMenuMu.Lock()
-				userBeforeSetup = persistent.User
-				languageMenuMu.Unlock()
+			if m.Content == lang.BotChannel.Command {
+				rememberRequest()
 			}
 			effectErr = cmd.effect(s, reply, request)
 			if effectErr != nil {
