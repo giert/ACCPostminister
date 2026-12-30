@@ -20,7 +20,7 @@ func unsetBotchannel(s *discordgo.Session, m *discordgo.Message) error {
 	return err
 }
 
-func cleansing(s *discordgo.Session, m *discordgo.Message) error {
+func cleansing(s *discordgo.Session, m *discordgo.Message, requestID string) error {
 	if m == nil || m.ChannelID == "" || m.ChannelID != persistent.Botchannel {
 		return errors.New("cleanse confirmation does not match the configured channel")
 	}
@@ -32,6 +32,10 @@ func cleansing(s *discordgo.Session, m *discordgo.Message) error {
 	}
 
 	for _, message := range messages {
+		// Cleanup saves this request as the latest one after the sweep.
+		if message.ID == requestID {
+			continue
+		}
 		// contains also reads the active language menu ID.
 		languageMenuMu.Lock()
 		keep := persistent.contains(message.ID)

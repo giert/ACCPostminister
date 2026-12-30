@@ -74,6 +74,9 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			return err
 		},
 		cleanup: func() {
+			if persistent.User == m.ID {
+				return
+			}
 			if err := deleteStoredMessage(s, m.ChannelID, persistent.User); err != nil {
 				log.Printf("while cleaning up previous request: %v", err)
 			}
@@ -85,7 +88,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 	if cmd.effect != nil {
 		actions.effect = func() {
-			if err := cmd.effect(s, reply); err != nil {
+			if err := cmd.effect(s, reply, m.ID); err != nil {
 				log.Printf("while processing effects of command %s on channel %s: %v", m.Content, m.ChannelID, err)
 			}
 		}
