@@ -32,7 +32,35 @@ type persistentData struct {
 
 var persistent persistentData
 
-func (p persistentData) contains(messageID string) bool {
+// A clear followed by a return to the same channel invalidates old history too.
+type channelSnapshot struct {
+	id       string
+	revision uint64
+}
+
+var channelRevision uint64 // guarded by languageMenuMu
+
+// The caller holds languageMenuMu while checking related message IDs.
+func (c channelSnapshot) currentLocked() bool {
+	return c.id == persistent.Botchannel && c.revision == channelRevision
+}
+
+func configuredChannel() channelSnapshot {
+	languageMenuMu.Lock()
+	defer languageMenuMu.Unlock()
+	return channelSnapshot{persistent.Botchannel, channelRevision}
+}
+
+func changeBotChannel(id string) {
+	languageMenuMu.Lock()
+	defer languageMenuMu.Unlock()
+	if persistent.Botchannel != id {
+		persistent.Botchannel = id
+		channelRevision++
+	}
+}
+
+func (p *persistentData) contains(messageID string) bool {
 	switch messageID {
 	case p.Botchannel:
 		return true
@@ -123,7 +151,7 @@ func lookupHelpMessage(s *discordgo.Session, channelID string) (*discordgo.Messa
 }
 
 func botchannelHelpMessage(s *discordgo.Session) error {
-	channelID := persistent.Botchannel
+	channelID := configuredChannel().id
 	if channelID == "" {
 		return nil
 	}
@@ -140,7 +168,9 @@ func botchannelHelpMessage(s *discordgo.Session) error {
 			return errors.New("invalid help message response")
 		}
 		// Save the post before pinning so a retry cannot post a second copy.
+		languageMenuMu.Lock()
 		persistent.Help = message.ID
+		languageMenuMu.Unlock()
 		persistent.PendingHelpPin = true
 	}
 	if persistent.PendingHelpPin && !message.Pinned {
@@ -153,7 +183,7 @@ func botchannelHelpMessage(s *discordgo.Session) error {
 }
 
 func botchannelHelpMessageDelete(s *discordgo.Session) error {
-	channelID := persistent.Botchannel
+	channelID := configuredChannel().id
 	if channelID == "" || persistent.Help == "" {
 		return nil
 	}
@@ -167,7 +197,9 @@ func botchannelHelpMessageDelete(s *discordgo.Session) error {
 		}
 	}
 
+	languageMenuMu.Lock()
 	persistent.Help = ""
+	languageMenuMu.Unlock()
 	persistent.PendingHelpPin = false
 
 	return nil

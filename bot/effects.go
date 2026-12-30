@@ -9,19 +9,19 @@ import (
 )
 
 func setBotchannel(s *discordgo.Session, m *discordgo.Message) error {
-	persistent.Botchannel = m.ChannelID
-	err := botchannelHelpMessage(s)
-	return err
+	changeBotChannel(m.ChannelID)
+	return botchannelHelpMessage(s)
 }
 
 func unsetBotchannel(s *discordgo.Session, m *discordgo.Message) error {
 	err := botchannelHelpMessageDelete(s)
-	persistent.Botchannel = ""
+	changeBotChannel("")
 	return err
 }
 
 func cleansing(s *discordgo.Session, m *discordgo.Message, requestID string) error {
-	if m == nil || m.ChannelID == "" || m.ChannelID != persistent.Botchannel {
+	channel := configuredChannel()
+	if m == nil || m.ChannelID == "" || m.ChannelID != channel.id {
 		return errors.New("cleanse confirmation does not match the configured channel")
 	}
 
@@ -42,10 +42,14 @@ func cleansing(s *discordgo.Session, m *discordgo.Message, requestID string) err
 		if message.ID == requestID {
 			continue
 		}
-		// contains also reads the active language menu ID.
+		// The channel may have changed during the read or a previous deletion.
 		languageMenuMu.Lock()
+		current := channel.currentLocked()
 		keep := persistent.contains(message.ID)
 		languageMenuMu.Unlock()
+		if !current {
+			return errors.New("bot channel changed during cleanse")
+		}
 		if !keep {
 			if err := deleteFoundMessage(s, channelID, message.ID); err != nil {
 				return errors.Wrap(err, "while deleting messages from bot channel")
