@@ -26,7 +26,9 @@ func TestCommandConfirmationRequiresMessageID(t *testing.T) {
 					return fakeResponse(200, reply), nil
 				case "GET room":
 					return fakeResponse(200, `{"id":"room"}`), nil
-				case "GET room/messages/prior", "GET room/messages/help", "GET room/messages/previous":
+				case "GET room/messages/help":
+					return fakeResponse(200, `{"id":"help","author":{"id":"self"}}`), nil
+				case "GET room/messages/prior", "GET room/messages/previous":
 					return fakeResponse(200, `{"id":"`+strings.TrimPrefix(action, "GET room/messages/")+`"}`), nil
 				case "PUT room/messages/request/reactions/ack/@me",
 					"DELETE room/messages/prior", "DELETE room/messages/help", "DELETE room/messages/previous":
