@@ -8,14 +8,15 @@ import (
 )
 
 type persistentData struct {
-	Language     string
-	Botchannel   string
-	AdminUsers   []string
-	Confirmation string
-	User         string
-	Help         string
-	LangMSG      string
-	Role         string
+	Language       string
+	Botchannel     string
+	AdminUsers     []string
+	Confirmation   string
+	User           string
+	Help           string
+	LangMSG        string
+	Role           string
+	PendingHelpPin bool `json:",omitempty"`
 
 	// After a language confirmation, remove the previous reply before the menu.
 	PendingMenuDelete         string `json:",omitempty"`
@@ -50,7 +51,8 @@ func (p *persistentData) init(s *discordgo.Session) error {
 		return errors.Wrap(err, "reading messages from file")
 	}
 
-	err = p.ensureMessageID(s, lang.Help.Response, &p.Help)
+	// Help text is still empty at startup and would match any message.
+	// Validate the saved help ID when setting or removing the channel.
 	err = p.ensureMessageID(s, lang.Role.Response, &p.Role)
 
 	return nil
@@ -84,22 +86,33 @@ func validMessageID(s *discordgo.Session, channelID, messageID string) bool {
 	return messageID != "" || msg != nil || err == nil
 }
 
-// Delete only the saved message we actually found. Missing access is not
-// evidence that a message is gone, even when the channel lookup returned 404.
-func deleteStoredMessage(s *discordgo.Session, channelID, messageID string) error {
+// A nil message without an error means no ID was saved or the message is gone.
+func lookupStoredMessage(s *discordgo.Session, channelID, messageID string) (*discordgo.Message, error) {
 	if messageID == "" {
-		return nil
+		return nil, nil
 	}
 	msg, err := s.ChannelMessage(channelID, messageID)
 	if messageMissing(err) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return errors.Wrapf(err, "while looking up message %s", messageID)
+		return nil, errors.Wrapf(err, "while looking up message %s", messageID)
 	}
 	if msg == nil || msg.ID != messageID || (msg.ChannelID != "" && msg.ChannelID != channelID) {
-		return errors.Errorf("lookup did not return the expected message %s", messageID)
+		return nil, errors.Errorf("lookup did not return the expected message %s", messageID)
 	}
+	return msg, nil
+}
+
+func deleteStoredMessage(s *discordgo.Session, channelID, messageID string) error {
+	msg, err := lookupStoredMessage(s, channelID, messageID)
+	if err != nil || msg == nil {
+		return err
+	}
+	return deleteFoundMessage(s, channelID, msg.ID)
+}
+
+func deleteFoundMessage(s *discordgo.Session, channelID, messageID string) error {
 	if err := s.ChannelMessageDelete(channelID, messageID); err != nil && !messageMissing(err) {
 		return errors.Wrapf(err, "while deleting message %s", messageID)
 	}
@@ -111,36 +124,72 @@ func validChannelID(s *discordgo.Session, channelID string) bool {
 	return channelID != "" || ch != nil || err == nil
 }
 
+func lookupHelpMessage(s *discordgo.Session, channelID string) (*discordgo.Message, error) {
+	channel, err := s.Channel(channelID)
+	if err != nil {
+		return nil, errors.Wrap(err, "while looking up help channel")
+	}
+	if channel == nil || channel.ID != channelID {
+		return nil, errors.New("lookup did not return the expected help channel")
+	}
+	msg, err := lookupStoredMessage(s, channelID, persistent.Help)
+	if err != nil || msg == nil {
+		return nil, err
+	}
+	// Older startup discovery could save an unrelated user's message.
+	if msg.Author == nil || s.State == nil || s.State.User == nil || msg.Author.ID == "" || msg.Author.ID != s.State.User.ID {
+		return nil, errors.New("cannot verify the bot as the author of the saved help message")
+	}
+	return msg, nil
+}
+
 func botchannelHelpMessage(s *discordgo.Session) error {
-	if !validChannelID(s, persistent.Botchannel) || validMessageID(s, persistent.Botchannel, persistent.Help) {
+	channelID := persistent.Botchannel
+	if channelID == "" {
 		return nil
 	}
-
-	message, err := s.ChannelMessageSend(persistent.Botchannel, lang.Help.Response+lang.GetHelpStrings()) // two occurences of lang+strings
+	message, err := lookupHelpMessage(s, channelID)
 	if err != nil {
 		return err
 	}
-
-	err = s.ChannelMessagePin(persistent.Botchannel, message.ID)
-	if err != nil {
-		return err
+	if message == nil {
+		message, err = s.ChannelMessageSend(channelID, lang.Help.Response+lang.GetHelpStrings())
+		if err != nil {
+			return err
+		}
+		if message == nil || message.ID == "" || (message.ChannelID != "" && message.ChannelID != channelID) {
+			return errors.New("invalid help message response")
+		}
+		// Save the post before pinning so a retry cannot post a second copy.
+		persistent.Help = message.ID
+		persistent.PendingHelpPin = true
 	}
-
-	persistent.Help = message.ID
-
+	if persistent.PendingHelpPin && !message.Pinned {
+		if err := s.ChannelMessagePin(channelID, message.ID); err != nil {
+			return err
+		}
+	}
+	persistent.PendingHelpPin = false
 	return nil
 }
 
 func botchannelHelpMessageDelete(s *discordgo.Session) error {
-	if !validChannelID(s, persistent.Botchannel) {
+	channelID := persistent.Botchannel
+	if channelID == "" || persistent.Help == "" {
 		return nil
 	}
-
-	if err := deleteStoredMessage(s, persistent.Botchannel, persistent.Help); err != nil {
+	msg, err := lookupHelpMessage(s, channelID)
+	if err != nil {
 		return err
+	}
+	if msg != nil {
+		if err := deleteFoundMessage(s, channelID, msg.ID); err != nil {
+			return err
+		}
 	}
 
 	persistent.Help = ""
+	persistent.PendingHelpPin = false
 
 	return nil
 }
