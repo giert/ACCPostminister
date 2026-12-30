@@ -10,10 +10,12 @@ import (
 )
 
 func TestCommandConfirmationRequiresMessageID(t *testing.T) {
-	for _, tc := range []struct{ name, body string }{
-		{"null reply", `null`},
-		{"missing ID", `{"channel_id":"room"}`},
-		{"empty ID", `{"id":"","channel_id":"room"}`},
+	for _, tc := range []struct{ name, command, body string }{
+		{"null reply", "unset", `null`},
+		{"missing ID", "unset", `{"channel_id":"room"}`},
+		{"empty ID", "unset", `{"id":"","channel_id":"room"}`},
+		{"wrong channel", "unset", `{"id":"unrelated","channel_id":"elsewhere"}`},
+		{"wrong channel on set", "set", `{"id":"unrelated","channel_id":"elsewhere"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
@@ -39,12 +41,13 @@ func TestCommandConfirmationRequiresMessageID(t *testing.T) {
 			})
 			first := testCommandLanguage()
 			first.Reaction, first.UnsetBotChannel.Response = "ack", "unset confirmed"
+			first.BotChannel.Response = "set confirmed"
 			persistent = persistentData{AdminUsers: []string{"admin"}, Botchannel: "room", Help: "help", Confirmation: "prior", User: "previous"}
 			if err := activateLanguage("first", first); err != nil {
 				t.Fatal(err)
 			}
 			request := &discordgo.MessageCreate{Message: &discordgo.Message{
-				ID: "request", ChannelID: "room", Content: "unset", Author: &discordgo.User{ID: "admin"},
+				ID: "request", ChannelID: "room", Content: tc.command, Author: &discordgo.User{ID: "admin"},
 			}}
 			before := persistent
 			messageCreate(s, request)
@@ -54,12 +57,20 @@ func TestCommandConfirmationRequiresMessageID(t *testing.T) {
 			}
 
 			calls, reply = nil, `{"id":"confirmed","channel_id":"room"}`
+			if tc.command == "set" {
+				reply = `{"id":"confirmed"}`
+			}
 			messageCreate(s, request)
-			want = append(want, "GET room/messages/prior", "DELETE room/messages/prior", "GET room", "GET room/messages/help",
-				"DELETE room/messages/help", "GET room/messages/previous", "DELETE room/messages/previous")
-			if !reflect.DeepEqual(calls, want) || persistent.Confirmation != "confirmed" || persistent.User != "request" ||
-				persistent.Botchannel != "" || persistent.Help != "" {
-				t.Fatalf("valid retry did not complete normally: %v", calls)
+			want = append(want, "GET room/messages/prior", "DELETE room/messages/prior", "GET room", "GET room/messages/help")
+			wantState := before
+			wantState.Confirmation, wantState.User = "confirmed", "request"
+			if tc.command == "unset" {
+				want = append(want, "DELETE room/messages/help")
+				wantState.Botchannel, wantState.Help = "", ""
+			}
+			want = append(want, "GET room/messages/previous", "DELETE room/messages/previous")
+			if !reflect.DeepEqual(calls, want) || !reflect.DeepEqual(persistent, wantState) {
+				t.Fatalf("valid retry: calls %v, state %+v", calls, persistent)
 			}
 		})
 	}
@@ -77,6 +88,7 @@ func TestPreviousConfirmationCleanup(t *testing.T) {
 		{"no previous reply", "", "", 0, "", false, false},
 		{"same reply", "new", "", 0, "", false, false},
 		{"found", "prior", "", 0, "", true, false},
+		{"omitted reply channel", "prior", "POST", 200, `{"id":"new"}`, true, false},
 		{"already gone", "prior", "GET/prior", 404, missing, false, false},
 		{"lookup forbidden", "prior", "GET/prior", 403, denied, false, true},
 		{"unknown channel", "prior", "GET/prior", 404, `{"code":10003}`, false, true},

@@ -107,6 +107,7 @@ func TestLanguageConfirmationFailure(t *testing.T) {
 		{"send rejected", http.StatusForbidden, `{"code":50013}`, "menu"},
 		{"transport failure", 0, "", "menu"},
 		{"missing reply ID", http.StatusOK, `{}`, "menu"},
+		{"wrong reply channel", http.StatusOK, `{"id":"unrelated","channel_id":"elsewhere"}`, "menu"},
 		{"null reply", http.StatusOK, `null`, "menu"},
 		{"replacement", http.StatusForbidden, `{"code":50013}`, "fresh"},
 	} {
