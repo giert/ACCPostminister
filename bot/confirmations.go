@@ -40,8 +40,12 @@ func confirmWithChannelCheck(s *discordgo.Session, channelID, message string, ex
 	persistent.Confirmation = msg.ID
 	languageMenuMu.Unlock()
 	if previous != msg.ID {
-		if err := deleteStoredMessage(s, channelID, previous); err != nil {
+		if err := deleteStoredMessage(s, channelID, previous, expected); err != nil {
 			return nil, errors.Wrap(err, "while cleaning up previous confirmation")
+		}
+		// A missing message or a completed deletion can also return late.
+		if expected != nil && *expected != configuredChannel() {
+			return nil, errors.New("bot channel changed during confirmation cleanup")
 		}
 	}
 	return msg, nil

@@ -88,7 +88,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			}
 			persistent.User = m.ID
 			languageMenuMu.Unlock()
-			if err := deleteStoredMessage(s, m.ChannelID, previous); err != nil {
+			if err := deleteStoredMessage(s, m.ChannelID, previous, cleanseChannel); err != nil {
 				log.Printf("while cleaning up previous request: %v", err)
 			}
 		},
