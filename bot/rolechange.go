@@ -2,6 +2,8 @@ package bot
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/pkg/errors"
@@ -20,6 +22,9 @@ func initRoles(filename string) error {
 }
 
 func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, action roleAction, confirmation string) error {
+	if r.MessageID == "" || r.ChannelID == "" || r.MessageID != persistent.Role {
+		return nil
+	}
 	rl, err := doRolechange(s, r, action)
 	if err != nil {
 		return err
@@ -41,6 +46,16 @@ func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, action roleA
 func doRolechange(s *discordgo.Session, r *discordgo.MessageReaction, action roleAction) (string, error) {
 	for _, role := range roles {
 		if role.Emoji == r.Emoji.Name {
+			// Older startup discovery could save any message. Verify this
+			// choice independently of the language used for the menu header.
+			msg, err := lookupStoredMessage(s, r.ChannelID, r.MessageID)
+			if err != nil {
+				return "", err
+			}
+			if msg == nil || msg.ChannelID != r.ChannelID || msg.Author == nil || msg.Author.ID == "" || msg.Author.ID != s.State.User.ID ||
+				!slices.Contains(strings.Split(msg.Content, "\n"), roleMenuLine(role.Emoji, role.Name)) {
+				return "", errors.New("cannot verify role menu choice")
+			}
 			rl, err := getRole(s, r.GuildID, role.Name)
 			if err != nil {
 				return "", errors.Wrapf(err, "while finding role ID for reaction %s", r.Emoji.Name)

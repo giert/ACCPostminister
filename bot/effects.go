@@ -85,7 +85,10 @@ func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
 }
 
 func roleReactions(s *discordgo.Session, m *discordgo.Message) error {
-	if !validMessageID(s, m.ChannelID, persistent.Role) {
+	if persistent.Role == "" {
+		if m == nil || m.ID == "" || m.ChannelID == "" {
+			return errors.New("invalid role message response")
+		}
 		persistent.Role = m.ID
 
 		for _, role := range roles {

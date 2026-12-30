@@ -82,15 +82,18 @@ func languageChange(_ *discordgo.Session, _ *discordgo.MessageCreate) (response 
 	return lang.Language.Response, false
 }
 
-func role(s *discordgo.Session, m *discordgo.MessageCreate) (response string, isConfirmation bool) {
-	if validMessageID(s, m.ChannelID, persistent.Role) {
+func roleMenuLine(emoji, name string) string {
+	return emoji + " - " + name
+}
+
+func role(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {
+	if persistent.Role != "" {
 		return lang.Role.Error, true
 	}
 
 	response = lang.Role.Response
 	for _, role := range roles {
-		rlstr := fmt.Sprintf("\n%s - %s", role.Emoji, role.Name)
-		response += rlstr
+		response += "\n" + roleMenuLine(role.Emoji, role.Name)
 	}
 
 	return response, false

@@ -44,7 +44,7 @@ func Startup() (*discordgo.Session, error) {
 		return nil, errors.Wrap(err, "while initiating configured roles")
 	}
 
-	err = persistent.init(s)
+	err = persistent.init()
 	if err != nil {
 		return nil, errors.Wrap(err, "while initiating global IDs")
 	}
