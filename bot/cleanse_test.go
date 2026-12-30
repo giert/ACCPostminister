@@ -12,6 +12,19 @@ import (
 )
 
 func TestCleanseChannelChangedDuringHistory(t *testing.T) {
+	testCleanseChannelChange(t, "GET room/messages")
+}
+
+func TestCleanseChannelChangedDuringConfirmation(t *testing.T) {
+	testCleanseChannelChange(t, "POST room/messages")
+}
+
+func TestCleanseChannelChangedDuringReaction(t *testing.T) {
+	testCleanseChannelChange(t, "PUT room/messages/stale/reactions/ack/@me")
+}
+
+func testCleanseChannelChange(t *testing.T, changeDuring string) {
+	t.Helper()
 	for _, tc := range []struct{ name, channel string }{
 		{"cleared", ""},
 		{"switched", "elsewhere"},
@@ -24,6 +37,15 @@ func TestCleanseChannelChangedDuringHistory(t *testing.T) {
 				endpoint, _, _ := strings.Cut(req.URL.String(), "?")
 				key := req.Method + " " + strings.TrimPrefix(endpoint, discordgo.EndpointAPI+"channels/")
 				calls = append(calls, key)
+				if request == "stale" && key == changeDuring {
+					// Complete a newer command before returning the delayed response.
+					if tc.channel == "room" {
+						changeBotChannel("")
+					}
+					changeBotChannel(tc.channel)
+					persistent.User, persistent.Confirmation = "newer", "notice"
+					persistent.LangMSG = "language"
+				}
 				switch key {
 				case "GET room":
 					return fakeResponse(200, `{"id":"room"}`), nil
@@ -31,12 +53,6 @@ func TestCleanseChannelChangedDuringHistory(t *testing.T) {
 					return fakeResponse(200, `{"id":"`+reply+`","channel_id":"room"}`), nil
 				case "GET room/messages":
 					if request == "stale" {
-						// A newer command finished while this history read was pending.
-						if tc.channel == "room" {
-							changeBotChannel("")
-						}
-						changeBotChannel(tc.channel)
-						persistent.User, persistent.Confirmation = "newer", "notice"
 						return fakeResponse(200, `[{"id":"ordinary"},{"id":"newer"}]`), nil
 					}
 					return fakeResponse(200, `[
@@ -58,7 +74,7 @@ func TestCleanseChannelChangedDuringHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			persistent = persistentData{
-				Botchannel: "room", AdminUsers: []string{"admin"}, Help: "help", LangMSG: "language", Role: "roles",
+				Botchannel: "room", AdminUsers: []string{"admin"}, Help: "help", LangMSG: "older-menu", Role: "roles",
 				PendingRole: &roleMenuSetup{MessageID: "pending", ChannelID: "room", Count: 2, Next: 1},
 			}
 			run := func() {
@@ -70,8 +86,10 @@ func TestCleanseChannelChangedDuringHistory(t *testing.T) {
 			pending := *persistent.PendingRole
 			want.PendingRole = &pending
 			want.Botchannel, want.User, want.Confirmation = tc.channel, "newer", "notice"
+			want.LangMSG = "language"
 			run()
-			expected := []string{"GET room", "PUT room/messages/stale/reactions/ack/@me", "POST room/messages", "GET room/messages"}
+			steps := []string{"GET room", "PUT room/messages/stale/reactions/ack/@me", "POST room/messages", "GET room/messages"}
+			expected := steps[:slices.Index(steps, changeDuring)+1]
 			if !slices.Equal(calls, expected) || !reflect.DeepEqual(persistent, want) {
 				t.Errorf("stale command: calls %v, state %+v", calls, persistent)
 			}
