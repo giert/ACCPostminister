@@ -180,7 +180,7 @@ func TestLanguageConfirmationFailure(t *testing.T) {
 				t.Fatalf("guest changed the pending selection or access checks: %v", calls)
 			}
 			if tc.retryMenu == "fresh" {
-				if err := languageReactions(s, &discordgo.Message{ID: "fresh", ChannelID: "room"}); err != nil {
+				if err := languageReactions(s, &discordgo.Message{ID: "fresh", ChannelID: "room"}, captureRequest("")); err != nil {
 					t.Fatal(err)
 				}
 				calls = nil
@@ -233,7 +233,7 @@ func TestDelayedConfirmationBeforeReplacementSelection(t *testing.T) {
 					switch msg.Content {
 					case "selected second":
 						// Finish opening the replacement while the old post is in flight.
-						if err := languageReactions(fresh, &discordgo.Message{ID: "fresh", ChannelID: "room"}); err != nil {
+						if err := languageReactions(fresh, &discordgo.Message{ID: "fresh", ChannelID: "room"}, captureRequest("")); err != nil {
 							t.Fatal(err)
 						}
 						if tc.user != "" {
@@ -325,7 +325,7 @@ func TestDelayedLanguageRetryKeepsNewerSelection(t *testing.T) {
 		if attempts == 1 {
 			return fakeResponse(403, `{"code":50013}`), nil
 		}
-		if err := languageReactions(fresh, &discordgo.Message{ID: "fresh", ChannelID: "room"}); err != nil {
+		if err := languageReactions(fresh, &discordgo.Message{ID: "fresh", ChannelID: "room"}, captureRequest("")); err != nil {
 			t.Fatal(err)
 		}
 		messageReactionAdd(fresh, event("fresh", "newer"))
@@ -400,7 +400,7 @@ func TestLanguageMenuReplay(t *testing.T) {
 			})
 			persistent = persistentData{AdminUsers: []string{"admin"}, LangMSG: "menu", Confirmation: "prior"}
 			openMenu = func() {
-				if err := languageReactions(s, &discordgo.Message{ID: "fresh", ChannelID: "room"}); err != nil {
+				if err := languageReactions(s, &discordgo.Message{ID: "fresh", ChannelID: "room"}, captureRequest("")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -500,7 +500,7 @@ func TestLanguageMenuDeleteRetry(t *testing.T) {
 				t.Fatalf("guest retried cleanup or changed state: %v, %v", err, requests)
 			}
 			if tc.replace {
-				if err := languageReactions(s, &discordgo.Message{ID: "fresh", ChannelID: "room"}); err != nil {
+				if err := languageReactions(s, &discordgo.Message{ID: "fresh", ChannelID: "room"}, captureRequest("")); err != nil {
 					t.Fatal(err)
 				}
 				if persistent.PendingMenuDelete != "" || persistent.PendingConfirmationDelete != "" {

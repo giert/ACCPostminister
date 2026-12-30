@@ -120,6 +120,160 @@ func testMenuPostChannel(t *testing.T, command, emoji string) {
 	}
 }
 
+func TestMenuReactionChannel(t *testing.T) {
+	original := language.Languages
+	t.Cleanup(func() { language.Languages = original })
+	language.Languages = map[string]string{"one": "../testdata/second.json", "two": "../testdata/second.json"}
+	for _, command := range []string{"language", "role"} {
+		for _, tc := range []struct {
+			name, destination string
+			at                int
+			fail              bool
+		}{
+			{"switch-first", "other", 1, false},
+			{"clear-first", "", 1, false},
+			{"restore-first", "room", 1, false},
+			{"clear-final", "", 2, false},
+			{"restore-final", "room", 2, false},
+			{"switch-final", "other", 2, false},
+			{"restore-failed", "room", 1, true},
+		} {
+			t.Run(command+"/"+tc.name, func(t *testing.T) {
+				room, menu := "room", "candidate"
+				var calls []string
+				var reactions int
+				s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+					action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages(room))
+					switch action {
+					case "PUT/request/reactions/ack/@me", "PUT/retry/reactions/ack/@me", "DELETE/newer":
+						calls = append(calls, action)
+					case "POST":
+						calls = append(calls, action)
+						return fakeResponse(200, `{"id":"`+menu+`","channel_id":"`+room+`"}`), nil
+					case "GET/newer":
+						calls = append(calls, action)
+						return fakeResponse(200, `{"id":"newer"}`), nil
+					case "PUT/" + menu + "/reactions/one/@me", "PUT/" + menu + "/reactions/two/@me":
+						// Language choices can arrive in either order.
+						calls = append(calls, "react")
+						reactions++
+						if menu == "candidate" && reactions == tc.at {
+							if tc.destination == "room" {
+								changeBotChannel("")
+							}
+							changeBotChannel(tc.destination)
+							persistent.User, persistent.Confirmation = "newer", "notice"
+							if tc.fail {
+								return fakeResponse(403, `{"code":50013}`), nil
+							}
+						}
+					default:
+						t.Fatal("unexpected request", action)
+					}
+					return fakeResponse(204, ""), nil
+				})
+				l := testCommandLanguage()
+				l.Reaction, l.Language.Response, l.Role.Response = "ack", "Languages", "Roles"
+				if err := activateLanguage("first", l); err != nil {
+					t.Fatal(err)
+				}
+				roles = []struct{ Name, Emoji string }{{"reader", "one"}, {"writer", "two"}}
+				persistent = persistentData{Botchannel: room, AdminUsers: []string{"admin"}, LangMSG: "original", Language: "first", Help: "help"}
+				if command == "language" {
+					persistent.Role = "roles"
+				}
+				request := &discordgo.MessageCreate{Message: &discordgo.Message{
+					ID: "request", ChannelID: room, Content: command, Author: &discordgo.User{ID: "admin"},
+				}}
+				want := persistent
+				want.Botchannel, want.User, want.Confirmation = tc.destination, "newer", "notice"
+				messageCreate(s, request)
+				first := []string{"PUT/request/reactions/ack/@me", "POST", "react", "react"}
+				if !reflect.DeepEqual(calls, first[:2+tc.at]) || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("interrupted setup: calls %v, state %+v", calls, persistent)
+				}
+				calls = nil
+				event := &discordgo.MessageReaction{UserID: "admin", ChannelID: room, MessageID: menu, Emoji: discordgo.Emoji{Name: "one"}}
+				messageReactionAdd(s, &discordgo.MessageReactionAdd{MessageReaction: event})
+				messageReactionRemove(s, &discordgo.MessageReactionRemove{MessageReaction: event})
+				if len(calls) != 0 || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("inactive menu accepted a reaction: %v, state %+v", calls, persistent)
+				}
+
+				if tc.destination != "" {
+					room = tc.destination
+				}
+				changeBotChannel(room)
+				request.ID, request.ChannelID, menu = "retry", room, "fresh"
+				messageCreate(s, request)
+				want.Botchannel, want.User = room, "retry"
+				if command == "language" {
+					want.LangMSG = menu
+				} else {
+					want.Role = menu
+				}
+				wantCalls := []string{"PUT/retry/reactions/ack/@me", "POST", "react", "react", "GET/newer", "DELETE/newer"}
+				if !reflect.DeepEqual(calls, wantCalls) || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("retry: calls %v, state %+v", calls, persistent)
+				}
+			})
+		}
+	}
+}
+
+func TestPendingRoleChannel(t *testing.T) {
+	const lookup, last = "GET/menu", "PUT/menu/reactions/two/@me"
+	for _, interrupt := range []string{lookup, last} {
+		t.Run(interrupt, func(t *testing.T) {
+			var calls []string
+			retry := false
+			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+				action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+				calls = append(calls, action)
+				if !retry && action == interrupt {
+					changeBotChannel("")
+					changeBotChannel("room")
+				}
+				switch action {
+				case lookup:
+					return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\none - reader\ntwo - writer"}`), nil
+				case "PUT/request/reactions/ack/@me", last:
+					return fakeResponse(204, ""), nil
+				default:
+					t.Fatal("unexpected action", action)
+					return nil, nil
+				}
+			})
+			l := testCommandLanguage()
+			l.Reaction = "ack"
+			if err := activateLanguage("first", l); err != nil {
+				t.Fatal(err)
+			}
+			roles = []struct{ Name, Emoji string }{{"reader", "one"}, {"writer", "two"}}
+			setup := roleMenuSetup{MessageID: "menu", ChannelID: "room", Count: 2, Next: 1}
+			before := setup
+			persistent = persistentData{Botchannel: "room", AdminUsers: []string{"admin"}, PendingRole: &setup}
+			request := &discordgo.MessageCreate{Message: &discordgo.Message{
+				ID: "request", ChannelID: "room", Content: "role", Author: &discordgo.User{ID: "admin"},
+			}}
+			messageCreate(s, request)
+			want := []string{"PUT/request/reactions/ack/@me", lookup, last}
+			interrupted := want
+			if interrupt == lookup {
+				interrupted = want[:2]
+			}
+			if !reflect.DeepEqual(calls, interrupted) || persistent.PendingRole != &setup || setup != before || persistent.Role != "" || persistent.User != "" {
+				t.Fatalf("interrupted retry: %v, state %+v, setup %+v", calls, persistent, setup)
+			}
+			calls, retry = nil, true
+			messageCreate(s, request)
+			if !reflect.DeepEqual(calls, want) || persistent.PendingRole != nil || persistent.Role != "menu" || persistent.User != "request" {
+				t.Fatalf("resumed setup: %v, state %+v", calls, persistent)
+			}
+		})
+	}
+}
+
 func TestLanguageMenuSetupFailure(t *testing.T) {
 	original := language.Languages
 	t.Cleanup(func() { language.Languages = original })
@@ -168,7 +322,7 @@ func TestLanguageMenuSetupFailure(t *testing.T) {
 				persistent.PendingConfirmationLookup = true
 			}
 			before := persistent
-			err := languageReactions(s, &discordgo.Message{ID: "candidate", ChannelID: "room"})
+			err := languageReactions(s, &discordgo.Message{ID: "candidate", ChannelID: "room"}, captureRequest(""))
 			if err == nil || !strings.Contains(err.Error(), "cannot add reaction") || !reflect.DeepEqual(persistent, before) {
 				t.Fatalf("failed setup left menu %q and pending cleanup %q, got %v", persistent.LangMSG, persistent.PendingMenuDelete, err)
 			}
@@ -236,12 +390,12 @@ func TestOverlappingLanguageMenus(t *testing.T) {
 			first, newer := offlineSession(t, transport), offlineSession(t, transport)
 			persistent = persistentData{LangMSG: "original"}
 			openNew = func() {
-				err := languageReactions(newer, &discordgo.Message{ID: "newer", ChannelID: "room"})
+				err := languageReactions(newer, &discordgo.Message{ID: "newer", ChannelID: "room"}, captureRequest(""))
 				if (err != nil) != tc.failNew {
 					t.Fatalf("newer setup error = %v", err)
 				}
 			}
-			if err := languageReactions(first, &discordgo.Message{ID: "first", ChannelID: "room"}); err != nil {
+			if err := languageReactions(first, &discordgo.Message{ID: "first", ChannelID: "room"}, captureRequest("")); err != nil {
 				t.Fatal(err)
 			}
 			if !tc.overlap {

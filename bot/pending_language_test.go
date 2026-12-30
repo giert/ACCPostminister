@@ -114,7 +114,7 @@ func TestFailedReplacementWhileConfirmationPending(t *testing.T) {
 			old := event("old", "admin", "second")
 			fresh := event("fresh", "admin", "third")
 			finishOld := holdLanguagePost(t, old, serve)
-			if err := languageReactions(s, &discordgo.Message{ID: "fresh", ChannelID: "room"}); err != nil {
+			if err := languageReactions(s, &discordgo.Message{ID: "fresh", ChannelID: "room"}, captureRequest("")); err != nil {
 				t.Fatal(err)
 			}
 			finishNew := holdLanguagePost(t, fresh, serve)

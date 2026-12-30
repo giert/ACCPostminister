@@ -28,7 +28,7 @@ func TestCleanseMalformedHistoryItem(t *testing.T) {
 				Help: "help", LangMSG: "language", Role: "roles",
 			}
 			reply := &discordgo.Message{ID: "confirmation", ChannelID: "room"}
-			if err := cleansing(s, reply, "request"); err == nil || messageMissing(err) {
+			if err := cleansing(s, reply, captureRequest("request")); err == nil || messageMissing(err) {
 				t.Errorf("expected invalid history error, got %v", err)
 			}
 			if reads != 1 {
@@ -77,7 +77,7 @@ func TestCleanseMissingHistoryItem(t *testing.T) {
 				PendingRole: &roleMenuSetup{MessageID: "pending", ChannelID: "room", Count: 2, Next: 1},
 			}
 			reply := &discordgo.Message{ID: "confirmation", ChannelID: "room"}
-			err := cleansing(s, reply, "request")
+			err := cleansing(s, reply, captureRequest("request"))
 			want := []string{"GET messages", "DELETE messages/vanished"}
 			if tc.proceed {
 				want = append(want, "DELETE messages/next")

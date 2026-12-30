@@ -110,11 +110,11 @@ func TestRoleMenuRegistration(t *testing.T) {
 	if text, confirmation := role(s, nil); confirmation || text != "Choose\nchoice - reader" {
 		t.Fatalf("unexpected menu %q, confirmation %v", text, confirmation)
 	}
-	if err := roleReactions(s, &discordgo.Message{ChannelID: "room"}); err == nil || persistent.Role != "" {
+	if err := roleReactions(s, &discordgo.Message{ChannelID: "room"}, captureRequest("")); err == nil || persistent.Role != "" {
 		t.Fatal("accepted a role post without an ID")
 	}
 	for _, id := range []string{"menu", "duplicate"} {
-		if err := roleReactions(s, &discordgo.Message{ChannelID: "room", ID: id}); err != nil {
+		if err := roleReactions(s, &discordgo.Message{ChannelID: "room", ID: id}, captureRequest("")); err != nil {
 			t.Fatal(err)
 		}
 	}
