@@ -32,7 +32,8 @@ func Run(s *discordgo.Session) error {
 
 func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	// Ignore all messages created by the bot itself, or outside the set botchannel
-	channel := configuredChannel()
+	request := captureRequest(m.ID)
+	channel := request.channel
 	if m.Author.ID == s.State.User.ID || (channel.id != "" && channel.id != m.ChannelID) {
 		return
 	}
@@ -50,9 +51,9 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 		defer roleSetupMu.Unlock()
 	}
 
-	var cleanseChannel *channelSnapshot
+	var expectedChannel *channelSnapshot
 	if m.Content == lang.Cleanse.Command {
-		cleanseChannel = &channel
+		expectedChannel = &channel
 	}
 	var reply *discordgo.Message
 	actions := commandActions{
@@ -67,13 +68,18 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			var err error
 			if roleCommand && persistent.PendingRole != nil {
 				// Only an authorized retry can reach this point.
+				expectedChannel = &channel
+				if configuredChannel() != channel {
+					return errors.New("bot channel changed before role menu lookup")
+				}
 				reply, err = pendingRoleMessage(s, m.ChannelID)
 				return err
 			}
 			text, confirmation := cmd.response(s, m)
 			if confirmation {
-				reply, err = confirmWithChannelCheck(s, m.ChannelID, text, cleanseChannel)
+				reply, err = confirmWithChannelCheck(s, m.ChannelID, text, expectedChannel)
 			} else {
+				expectedChannel = &channel
 				// The acknowledgement and the post can both outlive a channel change.
 				if configuredChannel() != channel {
 					return errors.New("bot channel changed before menu post")
@@ -91,16 +97,16 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			return err
 		},
 		cleanup: func() {
-			// A stale cleanse must not remove or replace a newer command's request.
+			// Stale menu setup and cleanse must leave the newer request alone.
 			languageMenuMu.Lock()
 			previous := persistent.User
-			if previous == m.ID || (cleanseChannel != nil && !cleanseChannel.currentLocked()) {
+			if previous == request.id || (expectedChannel != nil && !expectedChannel.currentLocked()) {
 				languageMenuMu.Unlock()
 				return
 			}
-			persistent.User = m.ID
+			persistent.User = request.id
 			languageMenuMu.Unlock()
-			if err := deleteStoredMessage(s, m.ChannelID, previous, cleanseChannel); err != nil {
+			if err := deleteStoredMessage(s, m.ChannelID, previous, expectedChannel); err != nil {
 				log.Printf("while cleaning up previous request: %v", err)
 			}
 		},
@@ -110,7 +116,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 	if cmd.effect != nil {
 		actions.effect = func() {
-			if err := cmd.effect(s, reply, m.ID); err != nil {
+			if err := cmd.effect(s, reply, request); err != nil {
 				log.Printf("while processing effects of command %s on channel %s: %v", m.Content, m.ChannelID, err)
 			}
 		}

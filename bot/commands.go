@@ -9,13 +9,17 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-type commandEffect func(s *discordgo.Session, reply *discordgo.Message, requestID string) error
-
-func onReply(effect func(*discordgo.Session, *discordgo.Message) error) commandEffect {
-	return func(s *discordgo.Session, reply *discordgo.Message, _ string) error {
-		return effect(s, reply)
-	}
+// Keep the original channel revision through the reply and all follow-up effects.
+type commandRequest struct {
+	id      string
+	channel channelSnapshot
 }
+
+func captureRequest(id string) commandRequest {
+	return commandRequest{id: id, channel: configuredChannel()}
+}
+
+type commandEffect func(s *discordgo.Session, reply *discordgo.Message, request commandRequest) error
 
 type command struct {
 	adminOnly bool
@@ -34,11 +38,11 @@ func commandsFor(l language.Language) (map[string]command, error) {
 		{"Ping", "ping", command{response: ping}},
 		{"Pong", "pong", command{response: pong}},
 		{"Help", l.Help.Command, command{response: help}},
-		{"BotChannel", l.BotChannel.Command, command{adminOnly: true, response: botChannel, effect: onReply(setBotchannel)}},
-		{"UnsetBotChannel", l.UnsetBotChannel.Command, command{adminOnly: true, response: unsetBotChannel, effect: onReply(unsetBotchannel)}},
+		{"BotChannel", l.BotChannel.Command, command{adminOnly: true, response: botChannel, effect: setBotchannel}},
+		{"UnsetBotChannel", l.UnsetBotChannel.Command, command{adminOnly: true, response: unsetBotChannel, effect: unsetBotchannel}},
 		{"Cleanse", l.Cleanse.Command, command{adminOnly: true, check: checkCleanseChannel, response: cleanse, effect: cleansing}},
-		{"Language", l.Language.Command, command{adminOnly: true, response: languageChange, effect: onReply(languageReactions)}},
-		{"Role", l.Role.Command, command{adminOnly: true, response: role, effect: onReply(roleReactions)}},
+		{"Language", l.Language.Command, command{adminOnly: true, response: languageChange, effect: languageReactions}},
+		{"Role", l.Role.Command, command{adminOnly: true, response: role, effect: roleReactions}},
 		{"Movies", l.Movies.Command, command{response: movies}},
 	}
 	result := make(map[string]command, len(definitions))

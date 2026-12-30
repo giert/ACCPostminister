@@ -8,20 +8,20 @@ import (
 	"github.com/pkg/errors"
 )
 
-func setBotchannel(s *discordgo.Session, m *discordgo.Message) error {
+func setBotchannel(s *discordgo.Session, m *discordgo.Message, _ commandRequest) error {
 	changeBotChannel(m.ChannelID)
 	return botchannelHelpMessage(s)
 }
 
-func unsetBotchannel(s *discordgo.Session, m *discordgo.Message) error {
+func unsetBotchannel(s *discordgo.Session, m *discordgo.Message, _ commandRequest) error {
 	err := botchannelHelpMessageDelete(s)
 	changeBotChannel("")
 	return err
 }
 
-func cleansing(s *discordgo.Session, m *discordgo.Message, requestID string) error {
-	channel := configuredChannel()
-	if m == nil || m.ChannelID == "" || m.ChannelID != channel.id {
+func cleansing(s *discordgo.Session, m *discordgo.Message, request commandRequest) error {
+	channel := request.channel
+	if m == nil || m.ChannelID == "" || m.ChannelID != channel.id || configuredChannel() != channel {
 		return errors.New("cleanse confirmation does not match the configured channel")
 	}
 
@@ -39,7 +39,7 @@ func cleansing(s *discordgo.Session, m *discordgo.Message, requestID string) err
 			return errors.New("bot channel history contains a message from another channel")
 		}
 		// Cleanup saves this request as the latest one after the sweep.
-		if message.ID == requestID {
+		if message.ID == request.id {
 			continue
 		}
 		// The channel may have changed during the read or a previous deletion.
@@ -63,7 +63,7 @@ func cleansing(s *discordgo.Session, m *discordgo.Message, requestID string) err
 // Guarded by languageMenuMu. Only a successful setup supersedes earlier ones.
 var menuSetupStarted, menuSetupReady uint64
 
-func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
+func languageReactions(s *discordgo.Session, m *discordgo.Message, request commandRequest) error {
 	if m == nil || m.ID == "" {
 		return errors.New("language menu returned no message ID")
 	}
@@ -74,8 +74,14 @@ func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
 
 	// Keep the current menu usable until every replacement option is ready.
 	for l := range language.Languages {
+		if configuredChannel() != request.channel {
+			return errors.New("bot channel changed during language menu setup")
+		}
 		if err := s.MessageReactionAdd(m.ChannelID, m.ID, l); err != nil {
 			setupErr := errors.Wrapf(err, "while adding %s to language message", l)
+			if configuredChannel() != request.channel {
+				return setupErr
+			}
 			if cleanupErr := s.ChannelMessageDelete(m.ChannelID, m.ID); cleanupErr != nil && !messageMissing(cleanupErr) {
 				return errors.Wrapf(setupErr, "failed to remove incomplete language menu (%v)", cleanupErr)
 			}
@@ -84,6 +90,10 @@ func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
 	}
 
 	languageMenuMu.Lock()
+	if !request.channel.currentLocked() {
+		languageMenuMu.Unlock()
+		return errors.New("bot channel changed during language menu setup")
+	}
 	if setup < menuSetupReady {
 		languageMenuMu.Unlock()
 		if err := s.ChannelMessageDelete(m.ChannelID, m.ID); err != nil && !messageMissing(err) {
@@ -118,7 +128,7 @@ func pendingRoleMessage(s *discordgo.Session, channelID string) (*discordgo.Mess
 	return msg, nil
 }
 
-func roleReactions(s *discordgo.Session, m *discordgo.Message) error {
+func roleReactions(s *discordgo.Session, m *discordgo.Message, request commandRequest) error {
 	if persistent.Role != "" {
 		return nil
 	}
@@ -126,22 +136,39 @@ func roleReactions(s *discordgo.Session, m *discordgo.Message) error {
 		return errors.New("invalid role message response")
 	}
 	setup := persistent.PendingRole
-	if setup == nil {
-		setup = &roleMenuSetup{MessageID: m.ID, ChannelID: m.ChannelID, Count: len(roles)}
-		languageMenuMu.Lock()
-		persistent.PendingRole = setup
+	fresh := setup == nil
+	languageMenuMu.Lock()
+	if !request.channel.currentLocked() {
 		languageMenuMu.Unlock()
+		return errors.New("bot channel changed before role menu setup")
+	}
+	if fresh {
+		setup = &roleMenuSetup{MessageID: m.ID, ChannelID: m.ChannelID, Count: len(roles)}
+		persistent.PendingRole = setup
 	} else if m.ID != setup.MessageID || m.ChannelID != setup.ChannelID {
+		languageMenuMu.Unlock()
 		return errors.New("different role menu already pending")
 	}
 	for setup.Next < len(roles) {
 		emoji := roles[setup.Next].Emoji
-		if err := s.MessageReactionAdd(m.ChannelID, m.ID, emoji); err != nil {
+		languageMenuMu.Unlock()
+		err := s.MessageReactionAdd(m.ChannelID, m.ID, emoji)
+		languageMenuMu.Lock()
+		if !request.channel.currentLocked() {
+			// Discard only this command's candidate. An earlier partial menu
+			// can still be verified and resumed by its next authorized retry.
+			if fresh && persistent.PendingRole == setup {
+				persistent.PendingRole = nil
+			}
+			languageMenuMu.Unlock()
+			return errors.New("bot channel changed during role menu setup")
+		}
+		if err != nil {
+			languageMenuMu.Unlock()
 			return errors.Wrapf(err, "while adding %s to role message", emoji)
 		}
 		setup.Next++
 	}
-	languageMenuMu.Lock()
 	persistent.Role = m.ID
 	persistent.PendingRole = nil
 	languageMenuMu.Unlock()
