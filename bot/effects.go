@@ -21,11 +21,12 @@ func unsetBotchannel(s *discordgo.Session, m *discordgo.Message) error {
 }
 
 func cleansing(s *discordgo.Session, m *discordgo.Message) error {
-	if !validChannelID(s, persistent.Botchannel) {
-		return nil
+	if m == nil || m.ChannelID == "" || m.ChannelID != persistent.Botchannel {
+		return errors.New("cleanse confirmation does not match the configured channel")
 	}
 
-	messages, err := s.ChannelMessages(persistent.Botchannel, 0, "", "", "")
+	channelID := m.ChannelID
+	messages, err := s.ChannelMessages(channelID, 0, "", "", "")
 	if err != nil {
 		return errors.Wrap(err, "while getting messages from bot channel")
 	}
@@ -36,7 +37,7 @@ func cleansing(s *discordgo.Session, m *discordgo.Message) error {
 		keep := persistent.contains(message.ID)
 		languageMenuMu.Unlock()
 		if !keep {
-			err = s.ChannelMessageDelete(persistent.Botchannel, message.ID)
+			err = s.ChannelMessageDelete(channelID, message.ID)
 			if err != nil {
 				return errors.Wrap(err, "while deleting messages from bot channel")
 			}

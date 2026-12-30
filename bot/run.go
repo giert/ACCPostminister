@@ -80,6 +80,9 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			persistent.User = m.ID
 		},
 	}
+	if cmd.check != nil {
+		actions.check = func() string { return cmd.check(s, m.ChannelID) }
+	}
 	if cmd.effect != nil {
 		actions.effect = func() {
 			if err := cmd.effect(s, reply); err != nil {

@@ -93,18 +93,23 @@ func deleteFoundMessage(s *discordgo.Session, channelID, messageID string) error
 	return nil
 }
 
-func validChannelID(s *discordgo.Session, channelID string) bool {
-	ch, err := s.Channel(channelID)
-	return channelID != "" || ch != nil || err == nil
+func verifyChannel(s *discordgo.Session, channelID string) error {
+	if channelID == "" {
+		return errors.New("missing channel ID")
+	}
+	channel, err := s.Channel(channelID)
+	if err != nil {
+		return errors.Wrap(err, "while looking up channel")
+	}
+	if channel == nil || channel.ID != channelID {
+		return errors.New("lookup did not return the expected channel")
+	}
+	return nil
 }
 
 func lookupHelpMessage(s *discordgo.Session, channelID string) (*discordgo.Message, error) {
-	channel, err := s.Channel(channelID)
-	if err != nil {
-		return nil, errors.Wrap(err, "while looking up help channel")
-	}
-	if channel == nil || channel.ID != channelID {
-		return nil, errors.New("lookup did not return the expected help channel")
+	if err := verifyChannel(s, channelID); err != nil {
+		return nil, err
 	}
 	msg, err := lookupStoredMessage(s, channelID, persistent.Help)
 	if err != nil || msg == nil {

@@ -11,6 +11,7 @@ import (
 
 type command struct {
 	adminOnly bool
+	check     func(*discordgo.Session, string) string
 	response  func(*discordgo.Session, *discordgo.MessageCreate) (string, bool)
 	effect    func(*discordgo.Session, *discordgo.Message) error
 }
@@ -27,7 +28,7 @@ func commandsFor(l language.Language) (map[string]command, error) {
 		{"Help", l.Help.Command, command{response: help}},
 		{"BotChannel", l.BotChannel.Command, command{adminOnly: true, response: botChannel, effect: setBotchannel}},
 		{"UnsetBotChannel", l.UnsetBotChannel.Command, command{adminOnly: true, response: unsetBotChannel, effect: unsetBotchannel}},
-		{"Cleanse", l.Cleanse.Command, command{adminOnly: true, response: cleanse, effect: cleansing}},
+		{"Cleanse", l.Cleanse.Command, command{adminOnly: true, check: checkCleanseChannel, response: cleanse, effect: cleansing}},
 		{"Language", l.Language.Command, command{adminOnly: true, response: languageChange, effect: languageReactions}},
 		{"Role", l.Role.Command, command{adminOnly: true, response: role, effect: roleReactions}},
 		{"Movies", l.Movies.Command, command{response: movies}},
@@ -71,10 +72,19 @@ func unsetBotChannel(_ *discordgo.Session, _ *discordgo.MessageCreate) (response
 	return lang.UnsetBotChannel.Response, true
 }
 
-func cleanse(s *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {
-	if !validChannelID(s, persistent.Botchannel) {
-		return lang.BotChannel.Error, true
+func checkCleanseChannel(s *discordgo.Session, channelID string) string {
+	// messageCreate already filtered other channels. Check the configuration
+	// again after the lookup in case the channel was unset while it ran.
+	if persistent.Botchannel != "" && verifyChannel(s, channelID) == nil && channelID == persistent.Botchannel {
+		return ""
 	}
+	if strings.TrimSpace(lang.Cleanse.Error) != "" {
+		return lang.Cleanse.Error
+	}
+	return "Bot channel not set or invalid"
+}
+
+func cleanse(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {
 	return lang.Cleanse.Response, true
 }
 

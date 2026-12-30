@@ -5,6 +5,7 @@ import "strings"
 // A denial must bypass confirmations, which replace a stored message.
 type commandActions struct {
 	deny    func(string) error
+	check   func() string
 	reply   func() error
 	effect  func()
 	cleanup func()
@@ -18,6 +19,12 @@ func dispatchCommand(adminOnly bool, authorID string, admins []string, denial st
 		return actions.deny(denial)
 	}
 
+	// Check the target before a confirmation can replace a saved message.
+	if actions.check != nil {
+		if reason := actions.check(); reason != "" {
+			return actions.deny(reason)
+		}
+	}
 	if err := actions.reply(); err != nil {
 		return err
 	}
