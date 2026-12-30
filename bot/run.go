@@ -74,7 +74,14 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			if confirmation {
 				reply, err = confirmWithChannelCheck(s, m.ChannelID, text, cleanseChannel)
 			} else {
+				// The acknowledgement and the post can both outlive a channel change.
+				if configuredChannel() != channel {
+					return errors.New("bot channel changed before menu post")
+				}
 				reply, err = postCheckedMessage(s, m.ChannelID, text)
+				if err == nil && configuredChannel() != channel {
+					return errors.New("bot channel changed during menu post")
+				}
 			}
 			// Menus and channel setup use the request destination when the
 			// response omits it. Cleanse still requires an explicit channel.
