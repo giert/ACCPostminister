@@ -2,6 +2,7 @@ package bot
 
 import (
 	"ACCPostminister/language"
+	"strings"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/pkg/errors"
@@ -84,19 +85,51 @@ func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
 	return nil
 }
 
-func roleReactions(s *discordgo.Session, m *discordgo.Message) error {
-	if persistent.Role == "" {
-		if m == nil || m.ID == "" || m.ChannelID == "" {
-			return errors.New("invalid role message response")
-		}
-		persistent.Role = m.ID
-
-		for _, role := range roles {
-			err := s.MessageReactionAdd(m.ChannelID, persistent.Role, role.Emoji)
-			if err != nil {
-				return errors.Wrapf(err, "while adding %s to role message", role.Emoji)
-			}
-		}
+func pendingRoleMessage(s *discordgo.Session, channelID string) (*discordgo.Message, error) {
+	setup := persistent.PendingRole
+	if channelID == "" || channelID != setup.ChannelID || setup.Count != len(roles) || setup.Next < 0 || setup.Next >= len(roles) {
+		return nil, errors.New("invalid pending role setup or channel")
 	}
+	msg, err := lookupStoredMessage(s, channelID, setup.MessageID)
+	if err != nil {
+		return nil, err
+	}
+	if msg == nil || msg.ChannelID != channelID || msg.Author == nil || msg.Author.ID == "" || msg.Author.ID != s.State.User.ID {
+		return nil, errors.New("cannot verify pending role message")
+	}
+	// A saved index is only meaningful for the same ordered choices.
+	if !strings.HasSuffix(msg.Content, roleMenuChoices()) {
+		return nil, errors.New("pending role choices changed")
+	}
+	return msg, nil
+}
+
+func roleReactions(s *discordgo.Session, m *discordgo.Message) error {
+	if persistent.Role != "" {
+		return nil
+	}
+	if m == nil || m.ID == "" || m.ChannelID == "" {
+		return errors.New("invalid role message response")
+	}
+	setup := persistent.PendingRole
+	if setup == nil {
+		setup = &roleMenuSetup{MessageID: m.ID, ChannelID: m.ChannelID, Count: len(roles)}
+		languageMenuMu.Lock()
+		persistent.PendingRole = setup
+		languageMenuMu.Unlock()
+	} else if m.ID != setup.MessageID || m.ChannelID != setup.ChannelID {
+		return errors.New("different role menu already pending")
+	}
+	for setup.Next < len(roles) {
+		emoji := roles[setup.Next].Emoji
+		if err := s.MessageReactionAdd(m.ChannelID, m.ID, emoji); err != nil {
+			return errors.Wrapf(err, "while adding %s to role message", emoji)
+		}
+		setup.Next++
+	}
+	languageMenuMu.Lock()
+	persistent.Role = m.ID
+	persistent.PendingRole = nil
+	languageMenuMu.Unlock()
 	return nil
 }

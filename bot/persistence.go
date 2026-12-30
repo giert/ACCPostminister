@@ -5,6 +5,13 @@ import (
 	"github.com/pkg/errors"
 )
 
+type roleMenuSetup struct {
+	MessageID string
+	ChannelID string
+	Count     int
+	Next      int
+}
+
 type persistentData struct {
 	Language       string
 	Botchannel     string
@@ -14,7 +21,8 @@ type persistentData struct {
 	Help           string
 	LangMSG        string
 	Role           string
-	PendingHelpPin bool `json:",omitempty"`
+	PendingRole    *roleMenuSetup `json:",omitempty"`
+	PendingHelpPin bool           `json:",omitempty"`
 
 	// After a language confirmation, remove the previous reply before the menu.
 	PendingMenuDelete         string `json:",omitempty"`
@@ -39,7 +47,7 @@ func (p persistentData) contains(messageID string) bool {
 	case p.Role:
 		return true
 	default:
-		return false
+		return p.PendingRole != nil && p.PendingRole.MessageID == messageID
 	}
 }
 

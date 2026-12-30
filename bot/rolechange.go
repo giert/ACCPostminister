@@ -21,8 +21,14 @@ func initRoles(filename string) error {
 	return errors.Wrap(err, "while reading from file")
 }
 
+func activeRoleMessage(id string) bool {
+	languageMenuMu.Lock()
+	defer languageMenuMu.Unlock()
+	return id != "" && id == persistent.Role
+}
+
 func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, action roleAction, confirmation string) error {
-	if r.MessageID == "" || r.ChannelID == "" || r.MessageID != persistent.Role {
+	if r.ChannelID == "" {
 		return nil
 	}
 	rl, err := doRolechange(s, r, action)
