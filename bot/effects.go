@@ -32,6 +32,9 @@ func cleansing(s *discordgo.Session, m *discordgo.Message, requestID string) err
 	}
 
 	for _, message := range messages {
+		if message == nil || strings.TrimSpace(message.ID) == "" {
+			return errors.New("bot channel history contains a message without an ID")
+		}
 		// Cleanup saves this request as the latest one after the sweep.
 		if message.ID == requestID {
 			continue

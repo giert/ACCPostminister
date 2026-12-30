@@ -10,6 +10,34 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+func TestCleanseMalformedHistoryItem(t *testing.T) {
+	for _, entry := range []string{`{}`, `{"id":""}`, `{"id":" "}`, `null`} {
+		t.Run(entry, func(t *testing.T) {
+			reads := 0
+			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+				endpoint, _, _ := strings.Cut(req.URL.String(), "?")
+				if req.Method != http.MethodGet || endpoint != discordgo.EndpointChannelMessages("room") {
+					t.Fatalf("unexpected request %s %s", req.Method, endpoint)
+				}
+				reads++
+				return fakeResponse(200, `[{"id":"request"},{"id":"roles"},`+entry+`,{"id":"next"}]`), nil
+			})
+			// An unset saved ID could accidentally protect an empty history ID.
+			persistent = persistentData{
+				Botchannel: "room", User: "previous", Confirmation: "confirmation",
+				Help: "help", LangMSG: "language", Role: "roles",
+			}
+			reply := &discordgo.Message{ID: "confirmation", ChannelID: "room"}
+			if err := cleansing(s, reply, "request"); err == nil || messageMissing(err) {
+				t.Errorf("expected invalid history error, got %v", err)
+			}
+			if reads != 1 {
+				t.Errorf("got %d history reads, want 1", reads)
+			}
+		})
+	}
+}
+
 func TestCleanseMissingHistoryItem(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
