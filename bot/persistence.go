@@ -106,10 +106,13 @@ func lookupStoredMessage(s *discordgo.Session, channelID, messageID string) (*di
 	return msg, nil
 }
 
-func deleteStoredMessage(s *discordgo.Session, channelID, messageID string) error {
+func deleteStoredMessage(s *discordgo.Session, channelID, messageID string, expected *channelSnapshot) error {
 	msg, err := lookupStoredMessage(s, channelID, messageID)
 	if err != nil || msg == nil {
 		return err
+	}
+	if expected != nil && *expected != configuredChannel() {
+		return errors.New("bot channel changed during message lookup")
 	}
 	return deleteFoundMessage(s, channelID, msg.ID)
 }
