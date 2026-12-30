@@ -41,8 +41,7 @@ func cleansing(s *discordgo.Session, m *discordgo.Message, requestID string) err
 		keep := persistent.contains(message.ID)
 		languageMenuMu.Unlock()
 		if !keep {
-			err = s.ChannelMessageDelete(channelID, message.ID)
-			if err != nil {
+			if err := deleteFoundMessage(s, channelID, message.ID); err != nil {
 				return errors.Wrap(err, "while deleting messages from bot channel")
 			}
 		}
