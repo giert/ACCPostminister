@@ -225,6 +225,7 @@ func TestMenuCompletionPreservesNewerRequest(t *testing.T) {
 	original := language.Languages
 	t.Cleanup(func() { language.Languages = original })
 	language.Languages = map[string]string{"second": "../testdata/second.json"}
+	t.Run("language/replacement", testDelayedLanguageMenuPost)
 	for _, tc := range []struct{ command, timing string }{
 		{"language", "ack"}, {"role", "ack"},
 		{"language", "post"}, {"role", "post"},
@@ -322,6 +323,84 @@ func TestMenuCompletionPreservesNewerRequest(t *testing.T) {
 				}
 			} else if !activeRoleMessage("menu") || persistent.PendingRole != nil || assignments != 1 {
 				t.Fatalf("role selection: %+v, assignments %d", persistent, assignments)
+			}
+		})
+	}
+}
+
+func testDelayedLanguageMenuPost(t *testing.T) {
+	for _, tc := range []struct {
+		name, failure, wantMenu, wantRequest, wantEffects string
+	}{
+		{"newer ready", "", "newer", "second", "react newer,delete older"},
+		{"newer post fails", "post newer", "older", "first", "react older"},
+		{"newer reaction fails", "react newer", "older", "second", "react newer,delete newer,react older"},
+		{"older post fails", "post older", "newer", "second", "react newer"},
+		{"cleanup fails", "delete older", "newer", "second", "react newer,delete older"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var openNew func()
+			var effects []string
+			session := func(menu string) *discordgo.Session {
+				return offlineSession(t, func(req *http.Request) (*http.Response, error) {
+					action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+					var effect string
+					switch action {
+					case "PUT/first/reactions/ack/@me", "PUT/second/reactions/ack/@me":
+						return fakeResponse(204, ""), nil
+					case "POST":
+						if menu == "older" {
+							openNew()
+						}
+						if tc.failure == "post "+menu {
+							return fakeResponse(403, `{"code":50013}`), nil
+						}
+						return fakeResponse(200, `{"id":"`+menu+`","channel_id":"room"}`), nil
+					case "PUT/" + menu + "/reactions/second/@me":
+						effect = "react " + menu
+					case "DELETE/" + menu:
+						effect = "delete " + menu
+					default:
+						t.Fatal("unexpected request", action)
+					}
+					effects = append(effects, effect)
+					if tc.failure == effect {
+						return fakeResponse(403, `{"code":50013}`), nil
+					}
+					return fakeResponse(204, ""), nil
+				})
+			}
+			older, newer := session("older"), session("newer")
+			l := testCommandLanguage()
+			l.Reaction, l.Language.Response = "ack", "choose"
+			if err := activateLanguage("first", l); err != nil {
+				t.Fatal(err)
+			}
+			persistent = persistentData{
+				Botchannel: "room", Language: "first", AdminUsers: []string{"admin"},
+				LangMSG: "original", Confirmation: "notice", Role: "roles",
+			}
+			want := persistent
+			want.LangMSG, want.User = tc.wantMenu, tc.wantRequest
+			open := func(s *discordgo.Session, id string) {
+				messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
+					ID: id, ChannelID: "room", Content: "language", Author: &discordgo.User{ID: "admin"},
+				}})
+			}
+			openNew = func() { open(newer, "second") }
+			open(older, "first")
+			if tc.failure == "delete older" {
+				// A superseded post may remain visible, but must not accept a selection.
+				ignored := offlineSession(t, func(*http.Request) (*http.Response, error) {
+					t.Fatal("superseded menu accepted a selection")
+					return nil, nil
+				})
+				messageReactionAdd(ignored, &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
+					UserID: "admin", ChannelID: "room", MessageID: "older", Emoji: discordgo.Emoji{Name: "second"},
+				}})
+			}
+			if !reflect.DeepEqual(persistent, want) || strings.Join(effects, ",") != tc.wantEffects {
+				t.Fatalf("active %q, request %q, effects %v", persistent.LangMSG, persistent.User, effects)
 			}
 		})
 	}

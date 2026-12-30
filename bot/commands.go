@@ -9,14 +9,23 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// Keep the original channel revision through the reply and all follow-up effects.
+// Capture arrival order and channel revision before any replies can overlap.
 type commandRequest struct {
-	id      string
-	channel channelSnapshot
+	id       string
+	channel  channelSnapshot
+	sequence uint64
 }
 
+var requestSequence uint64 // guarded by languageMenuMu
+
 func captureRequest(id string) *commandRequest {
-	return &commandRequest{id: id, channel: configuredChannel()}
+	languageMenuMu.Lock()
+	defer languageMenuMu.Unlock()
+	requestSequence++
+	return &commandRequest{
+		id: id, channel: channelSnapshot{persistent.Botchannel, channelRevision},
+		sequence: requestSequence,
+	}
 }
 
 type commandEffect func(s *discordgo.Session, reply *discordgo.Message, request *commandRequest) error
