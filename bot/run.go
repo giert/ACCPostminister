@@ -73,6 +73,10 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			text, confirmation := cmd.response(s, m)
 			if confirmation {
 				reply, err = confirmWithChannelCheck(s, m.ChannelID, text, cleanseChannel)
+				// Setting the channel must not clear it when the reply omits the destination.
+				if err == nil && m.Content == lang.BotChannel.Command && reply.ChannelID == "" {
+					reply.ChannelID = m.ChannelID
+				}
 			} else {
 				reply, err = s.ChannelMessageSend(m.ChannelID, text)
 			}

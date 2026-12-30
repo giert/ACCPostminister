@@ -13,6 +13,9 @@ func postConfirmation(s *discordgo.Session, channelID string, message string) (*
 	if msg == nil || msg.ID == "" {
 		return nil, errors.New("confirmation returned no message ID")
 	}
+	if msg.ChannelID != "" && msg.ChannelID != channelID {
+		return nil, errors.New("confirmation returned a different channel")
+	}
 	return msg, nil
 }
 
