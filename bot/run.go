@@ -16,7 +16,7 @@ import (
 
 var lang = language.Language{}
 var commandMu sync.RWMutex
-var languageMenuMu sync.Mutex // protects the active, selecting and pending deletion menu IDs
+var languageMenuMu sync.Mutex // protects menu state and the shared confirmation ID
 var selectingMenu string
 
 func Run(s *discordgo.Session) error {
@@ -63,10 +63,8 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			return err
 		},
 		cleanup: func() {
-			if validMessageID(s, m.ChannelID, persistent.User) {
-				if err := s.ChannelMessageDelete(m.ChannelID, persistent.User); err != nil {
-					log.Printf("while deleting message %s: %v", persistent.User, err)
-				}
+			if err := deleteStoredMessage(s, m.ChannelID, persistent.User); err != nil {
+				log.Printf("while cleaning up previous request: %v", err)
 			}
 			persistent.User = m.ID
 		},
@@ -197,24 +195,24 @@ func applyLanguageSelection(s *discordgo.Session, r *discordgo.MessageReactionAd
 func cleanupLanguageMenu(s *discordgo.Session, channelID, menu, previous string, lookup bool) (pending string, retryLookup bool, err error) {
 	if previous != "" && lookup {
 		_, err := s.ChannelMessage(channelID, previous)
-		if languageMessageMissing(err) {
+		if messageMissing(err) {
 			previous = ""
 		} else if err != nil {
 			return previous, true, err
 		}
 	}
 	if previous != "" {
-		if err := s.ChannelMessageDelete(channelID, previous); err != nil && !languageMessageMissing(err) {
+		if err := s.ChannelMessageDelete(channelID, previous); err != nil && !messageMissing(err) {
 			return previous, false, err
 		}
 	}
-	if err := s.ChannelMessageDelete(channelID, menu); err != nil && !languageMessageMissing(err) {
+	if err := s.ChannelMessageDelete(channelID, menu); err != nil && !messageMissing(err) {
 		return "", false, err
 	}
 	return "", false, nil
 }
 
-func languageMessageMissing(err error) bool {
+func messageMissing(err error) bool {
 	var rest *discordgo.RESTError
 	return errors.As(err, &rest) && rest.Response != nil && rest.Response.StatusCode == http.StatusNotFound &&
 		rest.Message != nil && rest.Message.Code == discordgo.ErrCodeUnknownMessage

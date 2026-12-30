@@ -61,7 +61,7 @@ func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
 	for l := range language.Languages {
 		if err := s.MessageReactionAdd(m.ChannelID, m.ID, l); err != nil {
 			setupErr := errors.Wrapf(err, "while adding %s to language message", l)
-			if cleanupErr := s.ChannelMessageDelete(m.ChannelID, m.ID); cleanupErr != nil && !languageMessageMissing(cleanupErr) {
+			if cleanupErr := s.ChannelMessageDelete(m.ChannelID, m.ID); cleanupErr != nil && !messageMissing(cleanupErr) {
 				return errors.Wrapf(setupErr, "failed to remove incomplete language menu (%v)", cleanupErr)
 			}
 			return setupErr
@@ -71,7 +71,7 @@ func languageReactions(s *discordgo.Session, m *discordgo.Message) error {
 	languageMenuMu.Lock()
 	if setup < menuSetupReady {
 		languageMenuMu.Unlock()
-		if err := s.ChannelMessageDelete(m.ChannelID, m.ID); err != nil && !languageMessageMissing(err) {
+		if err := s.ChannelMessageDelete(m.ChannelID, m.ID); err != nil && !messageMissing(err) {
 			return errors.Wrap(err, "while removing superseded language menu")
 		}
 		return nil

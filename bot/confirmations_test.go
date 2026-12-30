@@ -27,7 +27,7 @@ func TestCommandConfirmationRequiresMessageID(t *testing.T) {
 				case "GET room":
 					return fakeResponse(200, `{"id":"room"}`), nil
 				case "GET room/messages/prior", "GET room/messages/help", "GET room/messages/previous":
-					return fakeResponse(200, `{"id":"found"}`), nil
+					return fakeResponse(200, `{"id":"`+strings.TrimPrefix(action, "GET room/messages/")+`"}`), nil
 				case "PUT room/messages/request/reactions/ack/@me",
 					"DELETE room/messages/prior", "DELETE room/messages/help", "DELETE room/messages/previous":
 					return fakeResponse(204, ""), nil
@@ -58,6 +58,121 @@ func TestCommandConfirmationRequiresMessageID(t *testing.T) {
 			if !reflect.DeepEqual(calls, want) || persistent.Confirmation != "confirmed" || persistent.User != "request" ||
 				persistent.Botchannel != "" || persistent.Help != "" {
 				t.Fatalf("valid retry did not complete normally: %v", calls)
+			}
+		})
+	}
+}
+
+func TestPreviousConfirmationCleanup(t *testing.T) {
+	const missing = `{"code":10008,"message":"unknown message"}`
+	const denied = `{"code":50013,"message":"missing permissions"}`
+	for _, tc := range []struct {
+		name, prior, failAt string
+		status              int
+		body                string
+		wantDelete, wantErr bool
+	}{
+		{"no previous reply", "", "", 0, "", false, false},
+		{"same reply", "new", "", 0, "", false, false},
+		{"found", "prior", "", 0, "", true, false},
+		{"already gone", "prior", "GET/prior", 404, missing, false, false},
+		{"lookup forbidden", "prior", "GET/prior", 403, denied, false, true},
+		{"unknown channel", "prior", "GET/prior", 404, `{"code":10003}`, false, true},
+		{"inconsistent status", "prior", "GET/prior", 403, missing, false, true},
+		{"null lookup", "prior", "GET/prior", 200, `null`, false, true},
+		{"wrong message", "prior", "GET/prior", 200, `{"id":"other"}`, false, true},
+		{"wrong channel", "prior", "GET/prior", 200, `{"id":"prior","channel_id":"other"}`, false, true},
+		{"gone after lookup", "prior", "DELETE/prior", 404, missing, true, false},
+		{"delete forbidden", "prior", "DELETE/prior", 403, denied, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+				action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+				calls = append(calls, action)
+				if action == tc.failAt {
+					return fakeResponse(tc.status, tc.body), nil
+				}
+				switch action {
+				case "POST":
+					return fakeResponse(200, `{"id":"new","channel_id":"room"}`), nil
+				case "GET/prior":
+					return fakeResponse(200, `{"id":"prior","channel_id":"room"}`), nil
+				case "DELETE/prior":
+					return fakeResponse(204, ""), nil
+				}
+				t.Fatal("unexpected request", action)
+				return nil, nil
+			})
+			persistent = persistentData{Confirmation: tc.prior, User: "previous", LangMSG: "menu"}
+			wantState := persistent
+			wantState.Confirmation = "new"
+			msg, err := confirm(s, "room", "confirmed")
+			want := []string{"POST"}
+			if tc.prior == "prior" {
+				want = append(want, "GET/prior")
+			}
+			if tc.wantDelete {
+				want = append(want, "DELETE/prior")
+			}
+			if (err != nil) != tc.wantErr || !reflect.DeepEqual(calls, want) || !reflect.DeepEqual(persistent, wantState) {
+				t.Fatalf("calls %v, retained confirmation %q, error %v", calls, persistent.Confirmation, err)
+			}
+			if err == nil && (msg == nil || msg.ID != "new") {
+				t.Fatal("successful confirmation lost its reply")
+			}
+		})
+	}
+}
+
+func TestCommandCleanupDeniedLookups(t *testing.T) {
+	for _, denyPrior := range []bool{true, false} {
+		name := "help and previous request"
+		if denyPrior {
+			name = "previous confirmation"
+		}
+		t.Run(name, func(t *testing.T) {
+			var calls []string
+			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+				action := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI+"channels/")
+				calls = append(calls, action)
+				switch action {
+				case "POST room/messages":
+					return fakeResponse(200, `{"id":"new","channel_id":"room"}`), nil
+				case "GET room/messages/prior":
+					if !denyPrior {
+						return fakeResponse(404, `{"code":10008}`), nil
+					}
+					fallthrough
+				case "GET room/messages/help", "GET room/messages/previous":
+					return fakeResponse(403, `{"code":50013}`), nil
+				case "GET room":
+					return fakeResponse(200, `{"id":"room"}`), nil
+				case "PUT room/messages/request/reactions/ack/@me", "DELETE room/messages/prior",
+					"DELETE room/messages/help", "DELETE room/messages/previous":
+					return fakeResponse(204, ""), nil
+				}
+				t.Fatal("unexpected request", action)
+				return nil, nil
+			})
+			first := testCommandLanguage()
+			first.Reaction, first.UnsetBotChannel.Response = "ack", "unset confirmed"
+			persistent = persistentData{AdminUsers: []string{"admin"}, Botchannel: "room", Help: "help", Confirmation: "prior", User: "previous"}
+			if err := activateLanguage("first", first); err != nil {
+				t.Fatal(err)
+			}
+			wantState := persistent
+			wantState.Confirmation = "new"
+			want := []string{"PUT room/messages/request/reactions/ack/@me", "POST room/messages", "GET room/messages/prior"}
+			if !denyPrior {
+				want = append(want, "GET room", "GET room/messages/help", "GET room/messages/previous")
+				wantState.Botchannel, wantState.User = "", "request"
+			}
+			messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
+				ID: "request", ChannelID: "room", Content: "unset", Author: &discordgo.User{ID: "admin"},
+			}})
+			if !reflect.DeepEqual(calls, want) || !reflect.DeepEqual(persistent, wantState) {
+				t.Fatalf("calls %v, confirmation %q, help %q, channel %q, request %q", calls, persistent.Confirmation, persistent.Help, persistent.Botchannel, persistent.User)
 			}
 		})
 	}
