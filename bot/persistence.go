@@ -1,8 +1,6 @@
 package bot
 
 import (
-	"strings"
-
 	"github.com/bwmarrin/discordgo"
 	"github.com/pkg/errors"
 )
@@ -45,45 +43,13 @@ func (p persistentData) contains(messageID string) bool {
 	}
 }
 
-func (p *persistentData) init(s *discordgo.Session) error {
-	err := ReadFromFile(&p, messagefile)
-	if err != nil {
+// Startup has no language text yet. Load only explicit IDs and verify the
+// original posts in the channel where a command or reaction arrives.
+func (p *persistentData) init() error {
+	if err := ReadFromFile(p, messagefile); err != nil {
 		return errors.Wrap(err, "reading messages from file")
 	}
-
-	// Help text is still empty at startup and would match any message.
-	// Validate the saved help ID when setting or removing the channel.
-	err = p.ensureMessageID(s, lang.Role.Response, &p.Role)
-
 	return nil
-}
-
-func (p *persistentData) ensureMessageID(s *discordgo.Session, message string, messageID *string) (err error) {
-	if validChannelID(s, p.Botchannel) && !validMessageID(s, p.Botchannel, *messageID) {
-		*messageID, err = findMessageID(s, p.Botchannel, message)
-	}
-	return
-}
-
-func findMessageID(s *discordgo.Session, channelID, partialMessage string) (string, error) {
-	messages, err := s.ChannelMessages(channelID, 0, "", "", "")
-	if err != nil {
-		return "", errors.Wrap(err, "while searching for message")
-	}
-
-	for _, message := range messages {
-		if strings.Contains(message.Content, partialMessage) {
-			return message.ID, nil
-		}
-	}
-
-	return "", nil
-}
-
-// Used for discovery. A saved ID alone is not sufficient for deletion.
-func validMessageID(s *discordgo.Session, channelID, messageID string) bool {
-	msg, err := s.ChannelMessage(channelID, messageID)
-	return messageID != "" || msg != nil || err == nil
 }
 
 // A nil message without an error means no ID was saved or the message is gone.

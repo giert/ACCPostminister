@@ -96,6 +96,8 @@ func TestDiscordGoRoleReactions(t *testing.T) {
 			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
 				key := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI)
 				switch key {
+				case "GET channels/room/messages/menu":
+					return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader"}`), nil
 				case "GET guilds/group/roles":
 					return fakeResponse(200, `[{"id":"role","name":"reader"}]`), nil
 				case method + " guilds/group/members/member/roles/role":

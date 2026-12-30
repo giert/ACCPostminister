@@ -107,24 +107,8 @@ func TestHelpStartup(t *testing.T) {
 	if err := saveToFile(persistentData{Botchannel: "room", Role: "roles"}, messagefile); err != nil {
 		t.Fatal(err)
 	}
-	s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
-		action := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI+"channels/")
-		switch action {
-		case "GET room":
-			return fakeResponse(200, `{"id":"room"}`), nil
-		case "GET room/messages/roles":
-			return fakeResponse(200, `{"id":"roles"}`), nil
-		case "GET room/messages/":
-			return fakeResponse(404, `{"code":10008}`), nil
-		case "GET room/messages":
-			return fakeResponse(200, `[{"id":"unrelated","content":"other text"}]`), nil
-		}
-		t.Fatal("unexpected action", action)
-		return nil, nil
-	})
-	lang.Help.Response = ""
 	var p persistentData
-	if err := p.init(s); err != nil || p.Help != "" || p.Role != "roles" {
+	if err := p.init(); err != nil || p.Help != "" || p.Role != "roles" {
 		t.Fatalf("startup saved help %q, role %q, error %v", p.Help, p.Role, err)
 	}
 }
