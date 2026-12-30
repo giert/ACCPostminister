@@ -24,7 +24,8 @@ func confirm(s *discordgo.Session, channelID string, message string) (*discordgo
 }
 
 func confirmWithChannelCheck(s *discordgo.Session, channelID, message string, expected *channelSnapshot) (*discordgo.Message, error) {
-	if expected != nil && (expected.id != channelID || *expected != configuredChannel()) {
+	// Channel setup can start before a bot channel has been selected.
+	if expected != nil && ((expected.id != "" && expected.id != channelID) || *expected != configuredChannel()) {
 		return nil, errors.New("bot channel changed before confirmation")
 	}
 	msg, err := postCheckedMessage(s, channelID, message)

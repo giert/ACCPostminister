@@ -15,11 +15,11 @@ type commandRequest struct {
 	channel channelSnapshot
 }
 
-func captureRequest(id string) commandRequest {
-	return commandRequest{id: id, channel: configuredChannel()}
+func captureRequest(id string) *commandRequest {
+	return &commandRequest{id: id, channel: configuredChannel()}
 }
 
-type commandEffect func(s *discordgo.Session, reply *discordgo.Message, request commandRequest) error
+type commandEffect func(s *discordgo.Session, reply *discordgo.Message, request *commandRequest) error
 
 type command struct {
 	adminOnly bool

@@ -52,10 +52,13 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 
 	var expectedChannel *channelSnapshot
-	if m.Content == lang.Cleanse.Command {
-		expectedChannel = &channel
+	switch m.Content {
+	case lang.Cleanse.Command, lang.BotChannel.Command, lang.UnsetBotChannel.Command:
+		// Channel commands advance their own revision for request cleanup.
+		expectedChannel = &request.channel
 	}
 	var reply *discordgo.Message
+	var effectErr error
 	actions := commandActions{
 		deny: func(text string) error {
 			_, err := s.ChannelMessageSend(m.ChannelID, text)
@@ -97,7 +100,10 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			return err
 		},
 		cleanup: func() {
-			// Stale menu setup and cleanse must leave the newer request alone.
+			// A stale command must leave the newer request alone.
+			if errors.Is(effectErr, errHelpChanged) {
+				return
+			}
 			languageMenuMu.Lock()
 			previous := persistent.User
 			if previous == request.id || (expectedChannel != nil && !expectedChannel.currentLocked()) {
@@ -116,8 +122,9 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 	if cmd.effect != nil {
 		actions.effect = func() {
-			if err := cmd.effect(s, reply, request); err != nil {
-				log.Printf("while processing effects of command %s on channel %s: %v", m.Content, m.ChannelID, err)
+			effectErr = cmd.effect(s, reply, request)
+			if effectErr != nil {
+				log.Printf("while processing effects of command %s on channel %s: %v", m.Content, m.ChannelID, effectErr)
 			}
 		}
 	}

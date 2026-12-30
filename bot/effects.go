@@ -8,18 +8,26 @@ import (
 	"github.com/pkg/errors"
 )
 
-func setBotchannel(s *discordgo.Session, m *discordgo.Message, _ commandRequest) error {
-	changeBotChannel(m.ChannelID)
-	return botchannelHelpMessage(s)
+func setBotchannel(s *discordgo.Session, m *discordgo.Message, request *commandRequest) error {
+	if err := request.channel.changeTo(m.ChannelID); err != nil {
+		return err
+	}
+	return botchannelHelpMessage(s, request.channel)
 }
 
-func unsetBotchannel(s *discordgo.Session, m *discordgo.Message, _ commandRequest) error {
-	err := botchannelHelpMessageDelete(s)
-	changeBotChannel("")
+func unsetBotchannel(s *discordgo.Session, m *discordgo.Message, request *commandRequest) error {
+	err := botchannelHelpMessageDelete(s, request.channel)
+	if errors.Is(err, errHelpChanged) {
+		return err
+	}
+	// A failed deletion still permits an unset, but only for the same channel revision.
+	if changeErr := request.channel.changeTo(""); changeErr != nil {
+		return changeErr
+	}
 	return err
 }
 
-func cleansing(s *discordgo.Session, m *discordgo.Message, request commandRequest) error {
+func cleansing(s *discordgo.Session, m *discordgo.Message, request *commandRequest) error {
 	channel := request.channel
 	if m == nil || m.ChannelID == "" || m.ChannelID != channel.id || configuredChannel() != channel {
 		return errors.New("cleanse confirmation does not match the configured channel")
@@ -63,7 +71,7 @@ func cleansing(s *discordgo.Session, m *discordgo.Message, request commandReques
 // Guarded by languageMenuMu. Only a successful setup supersedes earlier ones.
 var menuSetupStarted, menuSetupReady uint64
 
-func languageReactions(s *discordgo.Session, m *discordgo.Message, request commandRequest) error {
+func languageReactions(s *discordgo.Session, m *discordgo.Message, request *commandRequest) error {
 	if m == nil || m.ID == "" {
 		return errors.New("language menu returned no message ID")
 	}
@@ -128,7 +136,7 @@ func pendingRoleMessage(s *discordgo.Session, channelID string) (*discordgo.Mess
 	return msg, nil
 }
 
-func roleReactions(s *discordgo.Session, m *discordgo.Message, request commandRequest) error {
+func roleReactions(s *discordgo.Session, m *discordgo.Message, request *commandRequest) error {
 	if persistent.Role != "" {
 		return nil
 	}
