@@ -78,10 +78,32 @@ func findMessageID(s *discordgo.Session, channelID, partialMessage string) (stri
 	return "", nil
 }
 
-// is not empty and actually exists
+// Used for discovery. A saved ID alone is not sufficient for deletion.
 func validMessageID(s *discordgo.Session, channelID, messageID string) bool {
 	msg, err := s.ChannelMessage(channelID, messageID)
 	return messageID != "" || msg != nil || err == nil
+}
+
+// Delete only the saved message we actually found. Missing access is not
+// evidence that a message is gone, even when the channel lookup returned 404.
+func deleteStoredMessage(s *discordgo.Session, channelID, messageID string) error {
+	if messageID == "" {
+		return nil
+	}
+	msg, err := s.ChannelMessage(channelID, messageID)
+	if messageMissing(err) {
+		return nil
+	}
+	if err != nil {
+		return errors.Wrapf(err, "while looking up message %s", messageID)
+	}
+	if msg == nil || msg.ID != messageID || (msg.ChannelID != "" && msg.ChannelID != channelID) {
+		return errors.Errorf("lookup did not return the expected message %s", messageID)
+	}
+	if err := s.ChannelMessageDelete(channelID, messageID); err != nil && !messageMissing(err) {
+		return errors.Wrapf(err, "while deleting message %s", messageID)
+	}
+	return nil
 }
 
 func validChannelID(s *discordgo.Session, channelID string) bool {
@@ -110,12 +132,11 @@ func botchannelHelpMessage(s *discordgo.Session) error {
 }
 
 func botchannelHelpMessageDelete(s *discordgo.Session) error {
-	if !validChannelID(s, persistent.Botchannel) || !validMessageID(s, persistent.Botchannel, persistent.Help) {
+	if !validChannelID(s, persistent.Botchannel) {
 		return nil
 	}
 
-	err := s.ChannelMessageDelete(persistent.Botchannel, persistent.Help)
-	if err != nil {
+	if err := deleteStoredMessage(s, persistent.Botchannel, persistent.Help); err != nil {
 		return err
 	}
 

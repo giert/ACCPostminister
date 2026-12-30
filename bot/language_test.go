@@ -37,8 +37,10 @@ func TestLanguageMenuReactions(t *testing.T) {
 					"DELETE channels/room/messages/previous", "DELETE channels/room/messages/prior",
 					"DELETE channels/room/messages/menu":
 					return fakeResponse(204, ""), nil
-				case "GET channels/room/messages/previous", "GET channels/room/messages/prior":
-					return fakeResponse(200, `{"id":"old"}`), nil
+				case "GET channels/room/messages/previous":
+					return fakeResponse(200, `{"id":"previous"}`), nil
+				case "GET channels/room/messages/prior":
+					return fakeResponse(200, `{"id":"prior"}`), nil
 				case "POST channels/room/messages":
 					var msg discordgo.MessageSend
 					if err := json.NewDecoder(req.Body).Decode(&msg); err != nil {

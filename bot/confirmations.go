@@ -22,13 +22,15 @@ func confirm(s *discordgo.Session, channelID string, message string) (*discordgo
 		return nil, err
 	}
 
-	if validMessageID(s, channelID, persistent.Confirmation) {
-		err = s.ChannelMessageDelete(channelID, persistent.Confirmation)
-		if err != nil {
-			return nil, errors.Wrapf(err, "while deleting message %s", persistent.Confirmation)
+	// Keep the posted reply even if cleanup fails. Only clean up its predecessor.
+	languageMenuMu.Lock()
+	previous := persistent.Confirmation
+	persistent.Confirmation = msg.ID
+	languageMenuMu.Unlock()
+	if previous != msg.ID {
+		if err := deleteStoredMessage(s, channelID, previous); err != nil {
+			return nil, errors.Wrap(err, "while cleaning up previous confirmation")
 		}
 	}
-
-	persistent.Confirmation = msg.ID
 	return msg, nil
 }
