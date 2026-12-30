@@ -59,6 +59,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 	var reply *discordgo.Message
 	var effectErr error
+	var userBeforeHelp string
 	actions := commandActions{
 		deny: func(text string) error {
 			_, err := s.ChannelMessageSend(m.ChannelID, text)
@@ -106,6 +107,12 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			}
 			languageMenuMu.Lock()
 			previous := persistent.User
+			// Another set can replace the confirmation during help setup.
+			// A menu command replaces only the request.
+			if m.Content == lang.BotChannel.Command && (persistent.Confirmation != reply.ID || previous != userBeforeHelp) {
+				languageMenuMu.Unlock()
+				return
+			}
 			if previous == request.id || (expectedChannel != nil && !expectedChannel.currentLocked()) {
 				languageMenuMu.Unlock()
 				return
@@ -122,6 +129,11 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	}
 	if cmd.effect != nil {
 		actions.effect = func() {
+			if m.Content == lang.BotChannel.Command {
+				languageMenuMu.Lock()
+				userBeforeHelp = persistent.User
+				languageMenuMu.Unlock()
+			}
 			effectErr = cmd.effect(s, reply, request)
 			if effectErr != nil {
 				log.Printf("while processing effects of command %s on channel %s: %v", m.Content, m.ChannelID, effectErr)
