@@ -17,6 +17,7 @@ import (
 var lang = language.Language{}
 var commandMu sync.RWMutex
 var languageMenuMu sync.Mutex // protects menu state and the shared confirmation ID
+var roleSetupMu sync.Mutex    // serialize role commands from posting through activation
 var selectingMenu string
 
 func Run(s *discordgo.Session) error {
@@ -42,6 +43,11 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	if !ok {
 		return
 	}
+	roleCommand := m.Content == lang.Role.Command
+	if roleCommand {
+		roleSetupMu.Lock()
+		defer roleSetupMu.Unlock()
+	}
 
 	var reply *discordgo.Message
 	actions := commandActions{
@@ -53,8 +59,13 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			if err := s.MessageReactionAdd(m.ChannelID, m.ID, lang.Reaction); err != nil {
 				log.Printf("while reacting to command %s on channel %s: %v", m.Content, m.ChannelID, err)
 			}
-			text, confirmation := cmd.response(s, m)
 			var err error
+			if roleCommand && persistent.PendingRole != nil {
+				// Only an authorized retry can reach this point.
+				reply, err = pendingRoleMessage(s, m.ChannelID)
+				return err
+			}
+			text, confirmation := cmd.response(s, m)
 			if confirmation {
 				reply, err = confirm(s, m.ChannelID, text)
 			} else {
@@ -90,7 +101,7 @@ func messageReactionAdd(s *discordgo.Session, r *discordgo.MessageReactionAdd) {
 		log.Printf("while processing reaction on channel %s: %v", r.ChannelID, err)
 	}
 
-	if r.MessageID == persistent.Role {
+	if activeRoleMessage(r.MessageID) {
 		err := rolechange(s, r.MessageReaction, s.GuildMemberRoleAdd, lang.Role.ConfirmAdd)
 		if err != nil {
 			log.Printf("while processing reaction on channel %s: %v", r.ChannelID, err)
@@ -219,7 +230,7 @@ func messageMissing(err error) bool {
 }
 
 func messageReactionRemove(s *discordgo.Session, r *discordgo.MessageReactionRemove) {
-	if r.MessageID != persistent.Role || r.UserID == s.State.User.ID {
+	if !activeRoleMessage(r.MessageID) || r.UserID == s.State.User.ID {
 		return
 	}
 

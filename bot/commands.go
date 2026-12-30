@@ -86,15 +86,17 @@ func roleMenuLine(emoji, name string) string {
 	return emoji + " - " + name
 }
 
+func roleMenuChoices() string {
+	var choices strings.Builder
+	for _, role := range roles {
+		choices.WriteString("\n" + roleMenuLine(role.Emoji, role.Name))
+	}
+	return choices.String()
+}
+
 func role(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {
 	if persistent.Role != "" {
 		return lang.Role.Error, true
 	}
-
-	response = lang.Role.Response
-	for _, role := range roles {
-		response += "\n" + roleMenuLine(role.Emoji, role.Name)
-	}
-
-	return response, false
+	return lang.Role.Response + roleMenuChoices(), false
 }
