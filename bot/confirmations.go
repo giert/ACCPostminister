@@ -20,10 +20,14 @@ func postCheckedMessage(s *discordgo.Session, channelID, message string) (*disco
 }
 
 func confirm(s *discordgo.Session, channelID string, message string) (*discordgo.Message, error) {
-	return confirmWithChannelCheck(s, channelID, message, nil)
+	return confirmWithChannelCheck(s, channelID, message, nil, nil)
 }
 
-func confirmWithChannelCheck(s *discordgo.Session, channelID, message string, expected *channelSnapshot) (*discordgo.Message, error) {
+// Guarded by languageMenuMu. A confirmation can post successfully even if
+// cleanup fails before the command saves its request ID.
+var savedConfirmationSequence uint64
+
+func confirmWithChannelCheck(s *discordgo.Session, channelID, message string, expected *channelSnapshot, request *commandRequest) (*discordgo.Message, error) {
 	// Channel setup can start before a bot channel has been selected.
 	if expected != nil && ((expected.id != "" && expected.id != channelID) || *expected != configuredChannel()) {
 		return nil, errors.New("bot channel changed before confirmation")
@@ -39,6 +43,20 @@ func confirmWithChannelCheck(s *discordgo.Session, channelID, message string, ex
 	if expected != nil && !expected.currentLocked() {
 		languageMenuMu.Unlock()
 		return nil, errors.New("bot channel changed during confirmation")
+	}
+	if request != nil {
+		if request.sequence < savedConfirmationSequence {
+			// The late post is the only candidate for cleanup.
+			remove := request.channel.currentLocked() && !persistent.contains(msg.ID)
+			languageMenuMu.Unlock()
+			if remove {
+				if err := deleteStoredMessage(s, channelID, msg.ID, &request.channel); err != nil {
+					return nil, errors.Wrap(err, "while cleaning up superseded confirmation")
+				}
+			}
+			return nil, errors.New("command confirmation superseded")
+		}
+		savedConfirmationSequence = request.sequence
 	}
 	previous := persistent.Confirmation
 	persistent.Confirmation = msg.ID

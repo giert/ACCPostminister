@@ -76,6 +76,80 @@ func TestCommandConfirmationRequiresMessageID(t *testing.T) {
 	}
 }
 
+func TestOverlappingCommandConfirmations(t *testing.T) {
+	const initial = "GET/prior DELETE/prior GET/previous DELETE/previous"
+	const withLateReply = initial + " GET/guide DELETE/guide"
+	for _, tc := range []struct{ name, lateID, failure, request, reply, cleanup string }{
+		{"ping finishes first", "guide", "", "ping", "pong", withLateReply},
+		{"ping send failed", "guide", "POST/ping", "help", "guide", initial},
+		{"help send failed", "guide", "POST/help", "ping", "pong", initial},
+		{"ping cleanup denied", "guide", "GET/prior", "previous", "pong", "GET/prior GET/guide DELETE/guide"},
+		{"late cleanup denied", "guide", "GET/guide", "ping", "pong", initial + " GET/guide"},
+		{"same confirmation ID", "pong", "", "ping", "pong", initial},
+		{"protected menu ID", "languages", "", "ping", "pong", initial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var finishPing func()
+			var cleanup []string
+			session := func(id, reply string) *discordgo.Session {
+				return offlineSession(t, func(req *http.Request) (*http.Response, error) {
+					action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+					switch action {
+					case "PUT/" + id + "/reactions/ack/@me":
+						return fakeResponse(204, ""), nil
+					case "POST":
+						if id == "help" {
+							finishPing()
+						}
+						if tc.failure == "POST/"+id {
+							return fakeResponse(403, `{"code":50013}`), nil
+						}
+						return fakeResponse(200, `{"id":"`+reply+`","channel_id":"room"}`), nil
+					}
+					cleanup = append(cleanup, action)
+					if action == tc.failure {
+						return fakeResponse(403, `{"code":50013}`), nil
+					}
+					if target, ok := strings.CutPrefix(action, "GET/"); ok {
+						return fakeResponse(200, `{"id":"`+target+`","channel_id":"room"}`), nil
+					}
+					return fakeResponse(204, ""), nil
+				})
+			}
+			help, ping, next := session("help", tc.lateID), session("ping", "pong"), session("next", "fresh")
+			l := testCommandLanguage()
+			l.Reaction, l.Help.Response = "ack", "instructions"
+			if err := activateLanguage("first", l); err != nil {
+				t.Fatal(err)
+			}
+			persistent = persistentData{
+				Botchannel: "room", AdminUsers: []string{"admin"}, User: "previous",
+				Confirmation: "prior", LangMSG: "languages", Role: "roles",
+			}
+			want := persistent
+			run := func(s *discordgo.Session, id, command string) {
+				messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
+					ID: id, ChannelID: "room", Content: command, Author: &discordgo.User{ID: "admin"},
+				}})
+			}
+			finishPing = func() { run(ping, "ping", "ping") }
+			run(help, "help", "help")
+			want.User, want.Confirmation = tc.request, tc.reply
+			if !reflect.DeepEqual(persistent, want) || strings.Join(cleanup, " ") != tc.cleanup {
+				t.Errorf("after overlap: request %q, reply %q, cleanup %v", persistent.User, persistent.Confirmation, cleanup)
+			}
+
+			cleanup = nil
+			run(next, "next", "pong")
+			want.User, want.Confirmation = "next", "fresh"
+			calls := []string{"GET/" + tc.reply, "DELETE/" + tc.reply, "GET/" + tc.request, "DELETE/" + tc.request}
+			if !reflect.DeepEqual(persistent, want) || !reflect.DeepEqual(cleanup, calls) {
+				t.Fatalf("next command: state %+v, cleanup %v", persistent, cleanup)
+			}
+		})
+	}
+}
+
 func TestPreviousConfirmationCleanup(t *testing.T) {
 	const missing = `{"code":10008,"message":"unknown message"}`
 	const denied = `{"code":50013,"message":"missing permissions"}`
