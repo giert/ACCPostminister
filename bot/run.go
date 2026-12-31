@@ -254,19 +254,20 @@ func applyLanguageSelection(s *discordgo.Session, r *discordgo.MessageReactionAd
 // Resume at the failed step. A failed lookup must not turn into a blind deletion.
 func cleanupLanguageMenu(s *discordgo.Session, channelID, menu, previous string, lookup bool) (pending string, retryLookup bool, err error) {
 	if previous != "" && lookup {
-		_, err := s.ChannelMessage(channelID, previous)
-		if messageMissing(err) {
-			previous = ""
-		} else if err != nil {
+		msg, err := lookupStoredMessage(s, channelID, previous)
+		if err != nil {
 			return previous, true, err
+		}
+		if msg == nil {
+			previous = ""
 		}
 	}
 	if previous != "" {
-		if err := s.ChannelMessageDelete(channelID, previous); err != nil && !messageMissing(err) {
+		if err := deleteFoundMessage(s, channelID, previous); err != nil {
 			return previous, false, err
 		}
 	}
-	if err := s.ChannelMessageDelete(channelID, menu); err != nil && !messageMissing(err) {
+	if err := deleteFoundMessage(s, channelID, menu); err != nil {
 		return "", false, err
 	}
 	return "", false, nil

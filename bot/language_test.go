@@ -249,7 +249,7 @@ func TestDelayedConfirmationBeforeReplacementSelection(t *testing.T) {
 					}
 				case "GET/prior", "GET/late":
 					calls = append(calls, action)
-					return fakeResponse(200, `{"id":"previous"}`), nil
+					return fakeResponse(200, `{"id":"`+strings.TrimPrefix(action, "GET/")+`"}`), nil
 				case "DELETE/prior", "DELETE/old", "DELETE/late", "DELETE/fresh":
 					calls = append(calls, action)
 					return fakeResponse(204, ""), nil
@@ -302,7 +302,7 @@ func TestDelayedLanguageRetryKeepsNewerSelection(t *testing.T) {
 		case "PUT":
 			return fakeResponse(204, ""), nil
 		case "GET":
-			return fakeResponse(200, `{"id":"old"}`), nil
+			return fakeResponse(200, `{"id":"`+path+`"}`), nil
 		case "DELETE":
 			deleted = append(deleted, path)
 			return fakeResponse(204, ""), nil
@@ -383,7 +383,7 @@ func TestLanguageMenuReplay(t *testing.T) {
 				case "PUT channels/room/messages/fresh/reactions/second/@me":
 					return fakeResponse(204, ""), nil
 				case "GET channels/room/messages/prior", "GET channels/room/messages/first-reply":
-					return fakeResponse(200, `{"id":"old"}`), nil
+					return fakeResponse(200, `{"id":"`+strings.TrimPrefix(key, "GET channels/room/messages/")+`"}`), nil
 				case "DELETE channels/room/messages/prior", "DELETE channels/room/messages/first-reply":
 					return fakeResponse(204, ""), nil
 				case "DELETE channels/room/messages/menu", "DELETE channels/room/messages/fresh":
@@ -461,7 +461,7 @@ func TestLanguageMenuDeleteRetry(t *testing.T) {
 					}
 					return fakeResponse(200, `{"id":"next","channel_id":"room"}`), nil
 				case "GET/prior", "GET/confirmed":
-					return fakeResponse(200, `{"id":"old"}`), nil
+					return fakeResponse(200, `{"id":"`+strings.TrimPrefix(action, "GET/")+`"}`), nil
 				case "DELETE/menu", "DELETE/prior", "DELETE/confirmed", "DELETE/fresh", "PUT/fresh/reactions/second/@me":
 				default:
 					t.Fatalf("unexpected request %s %s", req.Method, path)
@@ -559,6 +559,10 @@ func TestLanguageMenuMissingMessages(t *testing.T) {
 		{"prior disappeared before deletion", "DELETE/prior", 404, missing, false},
 		{"menu already absent", "DELETE/menu", 404, missing, false},
 		{"prior lookup denied", "GET/prior", 403, denied, true},
+		{"null prior", "GET/prior", 200, `null`, true},
+		{"missing prior ID", "GET/prior", 200, `{"channel_id":"room"}`, true},
+		{"wrong prior ID", "GET/prior", 200, `{"id":"other","channel_id":"room"}`, true},
+		{"wrong prior channel", "GET/prior", 200, `{"id":"prior","channel_id":"elsewhere"}`, true},
 		{"prior deletion denied", "DELETE/prior", 403, denied, true},
 		{"menu deletion denied", "DELETE/menu", 403, denied, true},
 		{"unknown channel", "DELETE/menu", 404, `{"code":10003}`, true},
@@ -568,22 +572,24 @@ func TestLanguageMenuMissingMessages(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests []string
 			retry := false
+			// A malformed success is followed by a valid match on recovery.
+			foundOnRetry := tc.action == "GET/prior" && tc.status == http.StatusOK
 			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
 				action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
 				requests = append(requests, action)
 				if !retry && action == tc.action {
 					return fakeResponse(tc.status, tc.body), nil
 				}
-				if retry && action == "GET/prior" {
-					return fakeResponse(http.StatusNotFound, missing), nil
-				}
 				switch action {
 				case "POST":
 					return fakeResponse(200, `{"id":"confirmed","channel_id":"room"}`), nil
 				case "GET/prior":
+					if retry && !foundOnRetry {
+						return fakeResponse(http.StatusNotFound, missing), nil
+					}
 					return fakeResponse(200, `{"id":"prior"}`), nil
 				case "DELETE/prior", "DELETE/menu":
-					if retry {
+					if retry && !foundOnRetry {
 						return fakeResponse(http.StatusNotFound, missing), nil
 					}
 					return fakeResponse(204, ""), nil
@@ -612,15 +618,25 @@ func TestLanguageMenuMissingMessages(t *testing.T) {
 					t.Fatal("failed cleanup lost the pending menu")
 				}
 				if tc.action == "GET/prior" {
+					if persistent.Confirmation != "confirmed" || persistent.PendingConfirmationDelete != "prior" || !persistent.PendingConfirmationLookup {
+						t.Fatal("failed lookup lost the confirmation or its pending lookup")
+					}
+					before := persistent
 					requests = nil
-					if err := langchg(s, event); err == nil || !reflect.DeepEqual(requests, []string{"GET/prior"}) {
-						t.Fatalf("denied lookup retry got %v and %v", requests, err)
+					event.UserID = "guest"
+					if err := langchg(s, event); err != nil || len(requests) != 0 || !reflect.DeepEqual(persistent, before) {
+						t.Fatalf("guest retried cleanup: %v and %v", requests, err)
+					}
+					event.UserID = "admin"
+					if err := langchg(s, event); err == nil || !reflect.DeepEqual(requests, []string{"GET/prior"}) || !reflect.DeepEqual(persistent, before) {
+						t.Fatalf("failed lookup retry got %v and %v", requests, err)
 					}
 				}
-				// The messages disappear before an authorized retry.
 				retry, requests = true, nil
 				want = []string{"DELETE/menu"}
-				if tc.action != "DELETE/menu" {
+				if foundOnRetry {
+					want = []string{"GET/prior", "DELETE/prior", "DELETE/menu"}
+				} else if tc.action != "DELETE/menu" {
 					want = []string{tc.action, "DELETE/menu"}
 				}
 				if err := langchg(s, event); err != nil || !reflect.DeepEqual(requests, want) {
