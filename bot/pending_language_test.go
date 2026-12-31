@@ -89,7 +89,7 @@ func TestFailedReplacementWhileConfirmationPending(t *testing.T) {
 					}
 				case "GET/prior", "GET/late":
 					calls = append(calls, action)
-					return fakeResponse(200, `{"id":"previous"}`), nil
+					return fakeResponse(200, `{"id":"`+strings.TrimPrefix(action, "GET/")+`"}`), nil
 				case "DELETE/prior", "DELETE/late", "DELETE/old", "DELETE/fresh":
 					calls = append(calls, action)
 					return fakeResponse(204, ""), nil
