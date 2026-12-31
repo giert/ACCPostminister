@@ -186,12 +186,19 @@ func commitLanguage(selection string, next language.Language, nextCommands map[s
 	return previous
 }
 
+var errLanguageMenuChannel = errors.New("language menu is outside the configured channel")
+
 func langchg(s *discordgo.Session, r *discordgo.MessageReactionAdd) error {
 	id := r.MessageID
 	languageMenuMu.Lock()
 	if id == "" || id != persistent.LangMSG || id == selectingMenu || !isAdmin(r.UserID, persistent.AdminUsers) {
 		languageMenuMu.Unlock()
 		return nil
+	}
+	// Reject an old destination before claiming a selection or posting a reply.
+	if persistent.Botchannel != "" && persistent.Botchannel != r.ChannelID {
+		languageMenuMu.Unlock()
+		return errLanguageMenuChannel
 	}
 	confirmed := persistent.PendingMenuDelete == id
 	// An unrelated emoji must not supersede a selection awaiting its reply.
@@ -255,7 +262,7 @@ func applyLanguageSelection(s *discordgo.Session, r *discordgo.MessageReactionAd
 func cleanupLanguageMenu(s *discordgo.Session, channelID, menu, previous string, lookup bool) (pending string, retryLookup bool, err error) {
 	channel := configuredChannel()
 	if channel.id != "" && channel.id != channelID {
-		return previous, lookup, errors.New("language menu is outside the configured channel")
+		return previous, lookup, errLanguageMenuChannel
 	}
 	if previous != "" && lookup {
 		msg, err := lookupStoredMessage(s, channelID, previous)

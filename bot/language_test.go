@@ -20,11 +20,13 @@ func TestLanguageMenuReactions(t *testing.T) {
 
 	for _, tc := range []struct {
 		name    string
+		channel string
 		admins  []string
 		allowed string
 	}{
-		{"configured", []string{"opener", "admin"}, "admin"},
-		{"empty list", nil, "guest"},
+		{"configured", "room", []string{"opener", "admin"}, "admin"},
+		{"unset channel", "", []string{"opener", "admin"}, "admin"},
+		{"empty list", "", nil, "guest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests []string
@@ -57,7 +59,7 @@ func TestLanguageMenuReactions(t *testing.T) {
 				t.Fatalf("unexpected request %s", key)
 				return nil, nil
 			})
-			persistent = persistentData{AdminUsers: tc.admins, User: "previous", Confirmation: "prior"}
+			persistent = persistentData{Botchannel: tc.channel, AdminUsers: tc.admins, User: "previous", Confirmation: "prior"}
 			first := testCommandLanguage()
 			first.Reaction, first.Language.Response = "ack", "choose"
 			if err := activateLanguage("first", first); err != nil {
@@ -75,13 +77,23 @@ func TestLanguageMenuReactions(t *testing.T) {
 					UserID: user, ChannelID: "room", MessageID: "menu", Emoji: discordgo.Emoji{Name: "second"},
 				}})
 			}
-			if len(tc.admins) != 0 {
+			checkIgnored := func(user string) {
+				t.Helper()
 				before := persistent
-				react("guest")
+				react(user)
 				if lang != first || !reflect.DeepEqual(persistent, before) || len(requests) != 0 {
-					t.Fatalf("guest left selection %q and made requests %v", persistent.Language, requests)
+					t.Fatalf("%s left selection %q and made requests %v", user, persistent.Language, requests)
 				}
 				checkCommandAccess(t, commands, "")
+			}
+			if len(tc.admins) != 0 {
+				checkIgnored("guest")
+			}
+			if tc.channel != "" {
+				// The menu is still visible in the original channel.
+				changeBotChannel("other")
+				checkIgnored(tc.allowed)
+				changeBotChannel(tc.channel)
 			}
 			react(tc.allowed)
 			want := []string{"POST channels/room/messages", "GET channels/room/messages/prior",
@@ -211,10 +223,11 @@ func TestDelayedConfirmationBeforeReplacementSelection(t *testing.T) {
 			UserID: user, ChannelID: "room", MessageID: menu, Emoji: discordgo.Emoji{Name: choice},
 		}}
 	}
-	for _, tc := range []struct{ name, user, choice string }{
-		{"replacement only", "", ""},
-		{"guest reaction", "guest", "third"},
-		{"unrelated reaction", "admin", "unrelated"},
+	for _, tc := range []struct{ name, user, choice, channel string }{
+		{"replacement only", "", "", ""},
+		{"guest reaction", "guest", "third", "room"},
+		{"unrelated reaction", "admin", "unrelated", "room"},
+		{"wrong channel", "admin", "third", "other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
@@ -237,7 +250,9 @@ func TestDelayedConfirmationBeforeReplacementSelection(t *testing.T) {
 							t.Fatal(err)
 						}
 						if tc.user != "" {
-							messageReactionAdd(fresh, event("fresh", tc.user, tc.choice))
+							reaction := event("fresh", tc.user, tc.choice)
+							reaction.ChannelID = tc.channel
+							messageReactionAdd(fresh, reaction)
 						}
 						if persistent.Language != "first" || persistent.Confirmation != "prior" || persistent.LangMSG != "fresh" {
 							t.Fatal("replacement changed the selection before the reply arrived")
@@ -259,7 +274,7 @@ func TestDelayedConfirmationBeforeReplacementSelection(t *testing.T) {
 			}
 			old := offlineSession(t, transport)
 			fresh = offlineSession(t, transport)
-			persistent = persistentData{AdminUsers: []string{"admin"}, LangMSG: "old", Confirmation: "prior"}
+			persistent = persistentData{Botchannel: "room", AdminUsers: []string{"admin"}, LangMSG: "old", Confirmation: "prior"}
 			if err := activateLanguage("first", testCommandLanguage()); err != nil {
 				t.Fatal(err)
 			}
