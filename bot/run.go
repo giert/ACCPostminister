@@ -81,7 +81,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			}
 			text, confirmation := cmd.response(s, m)
 			if confirmation {
-				reply, err = confirmWithChannelCheck(s, m.ChannelID, text, expectedChannel)
+				reply, err = confirmWithChannelCheck(s, m.ChannelID, text, expectedChannel, request)
 			} else {
 				expectedChannel = &channel
 				// The acknowledgement and the post can both outlive a channel change.
