@@ -253,10 +253,18 @@ func applyLanguageSelection(s *discordgo.Session, r *discordgo.MessageReactionAd
 
 // Resume at the failed step. A failed lookup must not turn into a blind deletion.
 func cleanupLanguageMenu(s *discordgo.Session, channelID, menu, previous string, lookup bool) (pending string, retryLookup bool, err error) {
+	channel := configuredChannel()
+	if channel.id != "" && channel.id != channelID {
+		return previous, lookup, errors.New("language menu is outside the configured channel")
+	}
 	if previous != "" && lookup {
 		msg, err := lookupStoredMessage(s, channelID, previous)
 		if err != nil {
 			return previous, true, err
+		}
+		// Even a missing message is stale after a channel change and restore.
+		if configuredChannel() != channel {
+			return previous, true, errors.New("bot channel changed during language confirmation lookup")
 		}
 		if msg == nil {
 			previous = ""
@@ -265,6 +273,10 @@ func cleanupLanguageMenu(s *discordgo.Session, channelID, menu, previous string,
 	if previous != "" {
 		if err := deleteFoundMessage(s, channelID, previous); err != nil {
 			return previous, false, err
+		}
+		if configuredChannel() != channel {
+			// Only the menu remains for an authorized retry.
+			return "", false, errors.New("bot channel changed during language confirmation deletion")
 		}
 	}
 	if err := deleteFoundMessage(s, channelID, menu); err != nil {

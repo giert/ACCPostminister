@@ -542,6 +542,93 @@ func TestLanguageMenuDeleteRetry(t *testing.T) {
 	}
 }
 
+func TestLanguageCleanupChannelChange(t *testing.T) {
+	for _, tc := range []struct {
+		name, destination, interrupt string
+		missing, replace             bool
+	}{
+		{"switched", "other", "GET/prior", false, false},
+		{"cleared", "", "GET/prior", false, false},
+		{"restored", "room", "GET/prior", false, false},
+		{"missing after restore", "room", "GET/prior", true, false},
+		{"replacement", "other", "GET/prior", false, true},
+		{"replacement after missing", "other", "GET/prior", true, true},
+		{"restored during deletion", "room", "DELETE/prior", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			var want persistentData
+			retry := false
+			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+				action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+				calls = append(calls, action)
+				if !retry && action == tc.interrupt {
+					if tc.destination == "room" {
+						changeBotChannel("")
+					}
+					changeBotChannel(tc.destination)
+					persistent.Confirmation = "newer"
+					if tc.replace {
+						persistent.LangMSG = "replacement"
+						persistent.PendingMenuDelete, persistent.PendingConfirmationDelete = "", ""
+						persistent.PendingConfirmationLookup = false
+					}
+					want = persistent // State when the outdated response returns.
+					if tc.missing {
+						return fakeResponse(404, `{"code":10008}`), nil
+					}
+				}
+				switch action {
+				case "GET/prior":
+					return fakeResponse(200, `{"id":"prior","channel_id":"room"}`), nil
+				case "DELETE/prior", "DELETE/menu":
+					return fakeResponse(204, ""), nil
+				}
+				t.Fatal("unexpected request", action)
+				return nil, nil
+			})
+			persistent = persistentData{
+				Botchannel: "room", AdminUsers: []string{"admin"}, Language: "second",
+				Confirmation: "confirmed", LangMSG: "menu", PendingMenuDelete: "menu",
+				PendingConfirmationDelete: "prior", PendingConfirmationLookup: true,
+			}
+			event := &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
+				UserID: "admin", ChannelID: "room", MessageID: "menu", Emoji: discordgo.Emoji{Name: "second"},
+			}}
+			err := langchg(s, event)
+			initial := []string{"GET/prior"}
+			if tc.interrupt == "DELETE/prior" {
+				initial = append(initial, "DELETE/prior")
+				want.PendingConfirmationDelete, want.PendingConfirmationLookup = "", false
+			}
+			if err == nil || !reflect.DeepEqual(calls, initial) || !reflect.DeepEqual(persistent, want) {
+				t.Fatalf("stale cleanup: %v, calls %v, state %+v", err, calls, persistent)
+			}
+			if tc.destination == "other" && !tc.replace {
+				calls = nil
+				if err := langchg(s, event); err == nil || len(calls) != 0 || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("retry in inactive channel: %v, calls %v, state %+v", err, calls, persistent)
+				}
+			}
+			changeBotChannel("room")
+			want.Botchannel = "room"
+			retry, calls = true, nil
+			var expected []string
+			if !tc.replace {
+				expected = []string{"DELETE/menu"}
+				if tc.interrupt == "GET/prior" {
+					expected = []string{"GET/prior", "DELETE/prior", "DELETE/menu"}
+				}
+				want.LangMSG, want.PendingMenuDelete, want.PendingConfirmationDelete = "", "", ""
+				want.PendingConfirmationLookup = false
+			}
+			if err := langchg(s, event); err != nil || !reflect.DeepEqual(calls, expected) || !reflect.DeepEqual(persistent, want) {
+				t.Fatalf("retry: %v, calls %v, state %+v", err, calls, persistent)
+			}
+		})
+	}
+}
+
 func TestLanguageMenuMissingMessages(t *testing.T) {
 	original := language.Languages
 	t.Cleanup(func() { language.Languages = original })
