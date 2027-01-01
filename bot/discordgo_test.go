@@ -106,7 +106,14 @@ func fakeRoleMember(roleID string, assigned bool) *http.Response {
 
 func TestRoleConfirmationRetry(t *testing.T) {
 	for _, method := range []string{"PUT", "DELETE"} {
-		for _, scenario := range []string{"switch", "clear", "restore", "send denied", "member denied", "missing roles", "wrong member"} {
+		for _, tc := range []struct{ name, badRoles string }{
+			{"switch", ""}, {"clear", ""}, {"restore", ""}, {"send denied", ""},
+			{"member denied", ""}, {"missing roles", ""}, {"wrong member", ""},
+			{"missing role ID", `[{"name":"reader"},{"id":"other","name":"reader"}]`},
+			{"blank role ID", `[{"id":"  ","name":"reader"}]`},
+			{"null role", `[null,{"id":"role","name":"reader"}]`},
+		} {
+			scenario := tc.name
 			t.Run(method+"/"+scenario, func(t *testing.T) {
 				assigned := method == "DELETE"
 				retry := false
@@ -118,8 +125,14 @@ func TestRoleConfirmationRetry(t *testing.T) {
 					case "GET channels/room/messages/menu":
 						return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader"}`), nil
 					case "GET guilds/group/roles":
+						if !retry && tc.badRoles != "" {
+							return fakeResponse(200, tc.badRoles), nil
+						}
 						return fakeResponse(200, `[{"id":"role","name":"reader"}]`), nil
 					case "GET guilds/group/members/member":
+						if !retry && tc.badRoles != "" {
+							t.Error("member lookup after malformed role data")
+						}
 						if !retry && scenario == "member denied" {
 							return fakeResponse(403, `{"code":50013}`), nil
 						}
@@ -178,10 +191,10 @@ func TestRoleConfirmationRetry(t *testing.T) {
 				}
 				want := persistent
 				completed := 1
-				switch scenario {
-				case "member denied", "missing roles", "wrong member":
+				switch {
+				case tc.badRoles != "", scenario == "member denied", scenario == "missing roles", scenario == "wrong member":
 					completed = 0
-				case "switch", "clear", "restore":
+				case scenario == "switch", scenario == "clear", scenario == "restore":
 					want.Botchannel = map[string]string{"switch": "other", "clear": "", "restore": "room"}[scenario]
 					want.Confirmation, want.User = "notice", "newer"
 				}
