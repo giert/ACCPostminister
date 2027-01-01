@@ -202,7 +202,7 @@ func (h helpSnapshot) lookup(s *discordgo.Session) (*discordgo.Message, error) {
 		return nil, err
 	}
 	// Older startup discovery could save an unrelated user's message.
-	if msg.Author == nil || s.State == nil || s.State.User == nil || msg.Author.ID == "" || msg.Author.ID != s.State.User.ID {
+	if !authoredByBot(s, msg) {
 		return nil, errors.New("cannot verify the bot as the author of the saved help message")
 	}
 	return msg, nil

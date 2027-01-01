@@ -35,6 +35,29 @@ func offlineSession(t *testing.T, transport fakeTransport) *discordgo.Session {
 	return s
 }
 
+// Only the final participant event should reach the caller's normal assertions.
+func sendAfterReady(t *testing.T, s *discordgo.Session, requests *[]string, user string, send func(string)) {
+	t.Helper()
+	state := s.State
+	before, sequence, count := persistent, requestSequence, len(*requests)
+	checkIgnored := func(sender string) {
+		t.Helper()
+		send(sender)
+		if len(*requests) != count || !reflect.DeepEqual(persistent, before) || requestSequence != sequence {
+			t.Fatalf("unexpected event processing: requests %v, state %+v, sequence %d to %d", *requests, persistent, sequence, requestSequence)
+		}
+	}
+	s.State = discordgo.NewState()
+	checkIgnored(user)
+	s.State.User = &discordgo.User{ID: "  "}
+	checkIgnored(user)
+	s.State = nil
+	checkIgnored(user)
+	s.State = state
+	checkIgnored(state.User.ID)
+	send(user)
+}
+
 func fakeResponse(status int, body string) *http.Response {
 	return &http.Response{
 		StatusCode: status,
@@ -483,6 +506,29 @@ func TestIncompleteReactionEvents(t *testing.T) {
 	}
 }
 
+func TestRoleMenuLosesBotIdentity(t *testing.T) {
+	var s *discordgo.Session
+	lookups := 0
+	s = offlineSession(t, func(req *http.Request) (*http.Response, error) {
+		if req.Method != "GET" || req.URL.String() != discordgo.EndpointChannelMessage("room", "menu") {
+			t.Fatal("unexpected action", req.Method, req.URL.Path)
+		}
+		lookups++
+		s.State.User = nil
+		return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader"}`), nil
+	})
+	roles = []struct{ Name, Emoji string }{{"reader", "choice"}}
+	before := persistentData{Role: "menu", Confirmation: "prior"}
+	persistent = before
+	messageReactionAdd(s, &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
+		GuildID: "group", UserID: "member", ChannelID: "room", MessageID: "menu",
+		Emoji: discordgo.Emoji{Name: "choice"},
+	}})
+	if lookups != 1 || !reflect.DeepEqual(persistent, before) {
+		t.Fatalf("lookups %d, state %+v", lookups, persistent)
+	}
+}
+
 func TestDiscordGoRoleReactions(t *testing.T) {
 	for _, tc := range []struct{ name, channel, guild, member, menuGuild string }{
 		{"missing channel", "", "group", "member", ""},
@@ -547,7 +593,9 @@ func TestDiscordGoRoleReactions(t *testing.T) {
 				if !reflect.DeepEqual(requests, expected) || !reflect.DeepEqual(persistent, want) {
 					t.Fatalf("rejected event: requests %v, state %+v", requests, persistent)
 				}
-				react("room", "group", "member")
+				sendAfterReady(t, s, &requests, "member", func(user string) {
+					react("room", "group", user)
+				})
 				want.Confirmation = "confirmation"
 				if changes != 1 || posts != 1 || !reflect.DeepEqual(persistent, want) {
 					t.Fatalf("corrected event: requests %v, state %+v", requests, persistent)
