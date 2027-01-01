@@ -72,30 +72,33 @@ func TestLanguageMenuReactions(t *testing.T) {
 				t.Fatal("language command did not open the menu")
 			}
 			requests = nil
-			react := func(user string) {
+			react := func(user, channel string) {
 				messageReactionAdd(s, &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
-					UserID: user, ChannelID: "room", MessageID: "menu", Emoji: discordgo.Emoji{Name: "second"},
+					UserID: user, ChannelID: channel, MessageID: "menu", Emoji: discordgo.Emoji{Name: "second"},
 				}})
 			}
-			checkIgnored := func(user string) {
+			checkIgnored := func(user, channel string) {
 				t.Helper()
 				before := persistent
-				react(user)
+				react(user, channel)
 				if lang != first || !reflect.DeepEqual(persistent, before) || len(requests) != 0 {
-					t.Fatalf("%s left selection %q and made requests %v", user, persistent.Language, requests)
+					t.Fatalf("%s in %q left selection %q and made requests %v", user, channel, persistent.Language, requests)
 				}
 				checkCommandAccess(t, commands, "")
 			}
 			if len(tc.admins) != 0 {
-				checkIgnored("guest")
+				checkIgnored("guest", "room")
 			}
 			if tc.channel != "" {
 				// The menu is still visible in the original channel.
 				changeBotChannel("other")
-				checkIgnored(tc.allowed)
+				checkIgnored(tc.allowed, "room")
 				changeBotChannel(tc.channel)
+			} else {
+				checkIgnored(tc.allowed, "")
+				checkIgnored(tc.allowed, "   ")
 			}
-			react(tc.allowed)
+			react(tc.allowed, "room")
 			want := []string{"POST channels/room/messages", "GET channels/room/messages/prior",
 				"DELETE channels/room/messages/prior", "DELETE channels/room/messages/menu"}
 			if persistent.Language != "second" || persistent.Confirmation != "confirmed" || !reflect.DeepEqual(requests, want) {

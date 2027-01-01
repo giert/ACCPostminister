@@ -443,10 +443,12 @@ func TestRoleConfirmationCleanup(t *testing.T) {
 }
 
 func TestDiscordGoRoleReactions(t *testing.T) {
-	for _, tc := range []struct{ name, guild, member, menuGuild string }{
-		{"missing guild", "", "member", ""}, {"blank guild", "  ", "member", ""},
-		{"missing member", "group", "", ""}, {"blank member", "group", "  ", ""},
-		{"conflicting guild", "other", "member", "group"},
+	for _, tc := range []struct{ name, channel, guild, member, menuGuild string }{
+		{"missing channel", "", "group", "member", ""},
+		{"blank channel", "   ", "group", "member", ""},
+		{"missing guild", "room", "", "member", ""}, {"blank guild", "room", "  ", "member", ""},
+		{"missing member", "room", "group", "", ""}, {"blank member", "room", "group", "  ", ""},
+		{"conflicting guild", "room", "other", "member", "group"},
 	} {
 		for _, method := range []string{"PUT", "DELETE"} {
 			t.Run(method+"/"+tc.name, func(t *testing.T) {
@@ -484,9 +486,9 @@ func TestDiscordGoRoleReactions(t *testing.T) {
 				roles = []struct{ Name, Emoji string }{{"reader", "choice"}}
 				// The event determines the operation even if the translations match.
 				lang.Role.ConfirmAdd, lang.Role.ConfirmRemove = "%s %s", "%s %s"
-				react := func(guild, member string) {
+				react := func(channel, guild, member string) {
 					event := &discordgo.MessageReaction{
-						GuildID: guild, UserID: member, ChannelID: "room", MessageID: "menu",
+						GuildID: guild, UserID: member, ChannelID: channel, MessageID: "menu",
 						Emoji: discordgo.Emoji{Name: "choice"},
 					}
 					if method == "PUT" {
@@ -496,7 +498,7 @@ func TestDiscordGoRoleReactions(t *testing.T) {
 					}
 				}
 				want := persistent
-				react(tc.guild, tc.member)
+				react(tc.channel, tc.guild, tc.member)
 				var expected []string
 				if tc.menuGuild != "" {
 					expected = []string{"GET channels/room/messages/menu"}
@@ -504,7 +506,7 @@ func TestDiscordGoRoleReactions(t *testing.T) {
 				if !reflect.DeepEqual(requests, expected) || !reflect.DeepEqual(persistent, want) {
 					t.Fatalf("rejected event: requests %v, state %+v", requests, persistent)
 				}
-				react("group", "member")
+				react("room", "group", "member")
 				want.Confirmation = "confirmation"
 				if changes != 1 || posts != 1 || !reflect.DeepEqual(persistent, want) {
 					t.Fatalf("corrected event: requests %v, state %+v", requests, persistent)
