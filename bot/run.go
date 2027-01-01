@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -32,7 +33,10 @@ func Run(s *discordgo.Session) error {
 }
 
 func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
-	// Ignore all messages created by the bot itself, or outside the set botchannel
+	// Ignore malformed events before they can affect command ordering.
+	if m == nil || m.Message == nil || m.Author == nil || strings.TrimSpace(m.Author.ID) == "" {
+		return
+	}
 	request := captureRequest(m.ID)
 	// Keep the arrival revision through cleanup. Set and unset advance
 	// their own request's revision when they change the channel.
