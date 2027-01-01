@@ -214,6 +214,82 @@ func TestLanguageConfirmationFailure(t *testing.T) {
 	}
 }
 
+func TestLanguageConfirmationChannelChange(t *testing.T) {
+	original := language.Languages
+	t.Cleanup(func() { language.Languages = original })
+	language.Languages = map[string]string{"second": "../testdata/second.json"}
+	for _, tc := range []struct{ name, destination, menu string }{
+		{"switched", "other", "menu"},
+		{"cleared", "", "menu"},
+		{"restored", "room", "menu"},
+		{"replacement", "room", "fresh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			retry := false
+			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+				action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+				calls = append(calls, action)
+				switch action {
+				case "POST":
+					if retry {
+						return fakeResponse(200, `{"id":"confirmed","channel_id":"room"}`), nil
+					}
+					if tc.destination == "room" {
+						changeBotChannel("")
+					}
+					changeBotChannel(tc.destination)
+					persistent.Confirmation, persistent.LangMSG = "newer", tc.menu
+					return fakeResponse(200, `{"id":"late","channel_id":"room"}`), nil
+				case "GET/newer":
+					if tc.destination == "other" {
+						// A reply in the other channel cannot be found in this one.
+						return fakeResponse(404, `{"code":10008}`), nil
+					}
+					return fakeResponse(200, `{"id":"newer","channel_id":"room"}`), nil
+				case "DELETE/newer", "DELETE/menu", "DELETE/fresh":
+					return fakeResponse(204, ""), nil
+				}
+				t.Fatal("unexpected request", action)
+				return nil, nil
+			})
+			persistent = persistentData{Botchannel: "room", AdminUsers: []string{"admin"}, LangMSG: "menu", Confirmation: "prior"}
+			first := testCommandLanguage()
+			if err := activateLanguage("first", first); err != nil {
+				t.Fatal(err)
+			}
+			event := &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
+				UserID: "admin", ChannelID: "room", MessageID: "menu", Emoji: discordgo.Emoji{Name: "second"},
+			}}
+			want := persistent
+			want.Botchannel, want.Confirmation, want.LangMSG = tc.destination, "newer", tc.menu
+			if err := langchg(s, event); err == nil || lang != first || !reflect.DeepEqual(persistent, want) || !reflect.DeepEqual(calls, []string{"POST"}) {
+				t.Fatalf("late confirmation: %v, calls %v, state %+v", err, calls, persistent)
+			}
+			checkCommandAccess(t, commands, "")
+
+			changeBotChannel("room")
+			retry, calls = true, nil
+			if tc.menu != "menu" {
+				messageReactionAdd(s, event) // The old menu cannot claim the replacement.
+			}
+			event.MessageID = tc.menu
+			messageReactionAdd(s, event)
+			messageReactionAdd(s, event)
+			want.Botchannel, want.Language, want.Confirmation, want.LangMSG = "room", "second", "confirmed", ""
+			expected := []string{"POST", "GET/newer"}
+			if tc.destination != "other" {
+				expected = append(expected, "DELETE/newer")
+			}
+			expected = append(expected, "DELETE/"+tc.menu)
+			if !reflect.DeepEqual(persistent, want) || !reflect.DeepEqual(calls, expected) {
+				t.Fatalf("retry: calls %v, state %+v", calls, persistent)
+			}
+			checkCommandAccess(t, commands, "second-")
+		})
+	}
+}
+
 func TestDelayedConfirmationBeforeReplacementSelection(t *testing.T) {
 	original := language.Languages
 	t.Cleanup(func() { language.Languages = original })

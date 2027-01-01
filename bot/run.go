@@ -163,30 +163,42 @@ func activateLanguage(selection string, next language.Language) error {
 	if err != nil {
 		return err
 	}
-	commitLanguage(selection, next, nextCommands, "", "")
-	return nil
+	_, err = commitLanguage(selection, next, nextCommands, nil, "")
+	return err
+}
+
+// Keep the destination and configuration revision from the authorized reaction.
+type languageMenu struct {
+	id, channelID string
+	channel       channelSnapshot
 }
 
 // Return the reply to clean up. Startup has no menu and keeps the saved confirmation.
-func commitLanguage(selection string, next language.Language, nextCommands map[string]command, menuID, replyID string) string {
+func commitLanguage(selection string, next language.Language, nextCommands map[string]command, menu *languageMenu, replyID string) (string, error) {
 	commandMu.Lock()
 	defer commandMu.Unlock()
 	// Match the lock order used when a command opens a language menu.
 	languageMenuMu.Lock()
 	defer languageMenuMu.Unlock()
-	if menuID != "" && selectingMenu != menuID {
-		// A newer selection took over while the post was in flight.
-		return replyID
+	if menu != nil {
+		if !menu.channel.currentLocked() {
+			return "", errLanguageChannelChanged
+		}
+		if selectingMenu != menu.id {
+			// A newer selection took over while the post was in flight.
+			return replyID, nil
+		}
 	}
 	previous := persistent.Confirmation
 	lang, persistent.Language, commands = next, selection, nextCommands
 	if replyID != "" {
 		persistent.Confirmation = replyID
 	}
-	return previous
+	return previous, nil
 }
 
 var errLanguageMenuChannel = errors.New("language menu is outside the configured channel")
+var errLanguageChannelChanged = errors.New("bot channel changed during language confirmation")
 
 func langchg(s *discordgo.Session, r *discordgo.MessageReactionAdd) error {
 	id := r.MessageID
@@ -208,17 +220,18 @@ func langchg(s *discordgo.Session, r *discordgo.MessageReactionAdd) error {
 		return fmt.Errorf("unknown language %q", r.Emoji.Name)
 	}
 	selectingMenu = id
+	menu := languageMenu{id: id, channelID: r.ChannelID, channel: channelSnapshot{persistent.Botchannel, channelRevision}}
 	previous := persistent.PendingConfirmationDelete
 	lookup := !confirmed || persistent.PendingConfirmationLookup
 	languageMenuMu.Unlock()
 
 	var err error
 	if !confirmed {
-		previous, err = applyLanguageSelection(s, r)
+		previous, err = applyLanguageSelection(s, menu, r.Emoji.Name)
 		confirmed = err == nil
 	}
 	if confirmed {
-		previous, lookup, err = cleanupLanguageMenu(s, r.ChannelID, id, previous, lookup)
+		previous, lookup, err = cleanupLanguageMenu(s, menu, previous, lookup)
 	}
 
 	// A new menu can open while the original is being confirmed or deleted.
@@ -240,8 +253,7 @@ func langchg(s *discordgo.Session, r *discordgo.MessageReactionAdd) error {
 }
 
 // Keep the active language and commands available until the new reply posts.
-func applyLanguageSelection(s *discordgo.Session, r *discordgo.MessageReactionAdd) (string, error) {
-	selection := r.Emoji.Name
+func applyLanguageSelection(s *discordgo.Session, menu languageMenu, selection string) (string, error) {
 	next, err := language.Load(selection)
 	if err != nil {
 		return "", err
@@ -251,26 +263,28 @@ func applyLanguageSelection(s *discordgo.Session, r *discordgo.MessageReactionAd
 		return "", err
 	}
 
-	msg, err := postCheckedMessage(s, r.ChannelID, next.Language.ConfirmChange+selection)
+	if configuredChannel() != menu.channel {
+		return "", errLanguageChannelChanged
+	}
+	msg, err := postCheckedMessage(s, menu.channelID, next.Language.ConfirmChange+selection)
 	if err != nil {
 		return "", err
 	}
-	return commitLanguage(selection, next, nextCommands, r.MessageID, msg.ID), nil
+	return commitLanguage(selection, next, nextCommands, &menu, msg.ID)
 }
 
 // Resume at the failed step. A failed lookup must not turn into a blind deletion.
-func cleanupLanguageMenu(s *discordgo.Session, channelID, menu, previous string, lookup bool) (pending string, retryLookup bool, err error) {
-	channel := configuredChannel()
-	if channel.id != "" && channel.id != channelID {
-		return previous, lookup, errLanguageMenuChannel
+func cleanupLanguageMenu(s *discordgo.Session, menu languageMenu, previous string, lookup bool) (pending string, retryLookup bool, err error) {
+	if configuredChannel() != menu.channel {
+		return previous, lookup, errLanguageChannelChanged
 	}
 	if previous != "" && lookup {
-		msg, err := lookupStoredMessage(s, channelID, previous)
+		msg, err := lookupStoredMessage(s, menu.channelID, previous)
 		if err != nil {
 			return previous, true, err
 		}
 		// Even a missing message is stale after a channel change and restore.
-		if configuredChannel() != channel {
+		if configuredChannel() != menu.channel {
 			return previous, true, errors.New("bot channel changed during language confirmation lookup")
 		}
 		if msg == nil {
@@ -278,15 +292,15 @@ func cleanupLanguageMenu(s *discordgo.Session, channelID, menu, previous string,
 		}
 	}
 	if previous != "" {
-		if err := deleteFoundMessage(s, channelID, previous); err != nil {
+		if err := deleteFoundMessage(s, menu.channelID, previous); err != nil {
 			return previous, false, err
 		}
-		if configuredChannel() != channel {
+		if configuredChannel() != menu.channel {
 			// Only the menu remains for an authorized retry.
 			return "", false, errors.New("bot channel changed during language confirmation deletion")
 		}
 	}
-	if err := deleteFoundMessage(s, channelID, menu); err != nil {
+	if err := deleteFoundMessage(s, menu.channelID, menu.id); err != nil {
 		return "", false, err
 	}
 	return "", false, nil
