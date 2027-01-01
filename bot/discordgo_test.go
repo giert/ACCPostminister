@@ -105,32 +105,27 @@ func fakeRoleMember(roleID string, assigned bool) *http.Response {
 }
 
 func TestRoleConfirmationRetry(t *testing.T) {
-	menuChanges := map[string]struct {
-		id          string
-		duringWrite bool
-	}{
-		"menu replaced":              {"replacement", false},
-		"menu cleared":               {"", false},
-		"menu replaced during write": {"replacement", true},
-		"menu cleared during write":  {"", true},
-	}
 	for _, method := range []string{"PUT", "DELETE"} {
-		for _, tc := range []struct{ name, badRoles string }{
-			{"switch", ""}, {"clear", ""}, {"restore", ""}, {"send denied", ""},
-			{"menu replaced", ""}, {"menu cleared", ""},
-			{"menu replaced during write", ""}, {"menu cleared during write", ""},
-			{"member denied", ""}, {"missing roles", ""}, {"wrong member", ""},
-			{"missing role ID", `[{"name":"reader"},{"id":"other","name":"reader"}]`},
-			{"blank role ID", `[{"id":"  ","name":"reader"}]`},
-			{"null role", `[null,{"id":"role","name":"reader"}]`},
+		for _, tc := range []struct{ name, badRoles, changeAt, newMenu string }{
+			{name: "switch"}, {name: "clear"}, {name: "restore"}, {name: "send denied"},
+			{name: "menu replaced", changeAt: "lookup", newMenu: "replacement"},
+			{name: "menu cleared", changeAt: "lookup"},
+			{name: "menu replaced during write", changeAt: "write", newMenu: "replacement"},
+			{name: "menu cleared during write", changeAt: "write"},
+			{name: "menu replaced during post", changeAt: "post", newMenu: "replacement"},
+			{name: "menu cleared during post", changeAt: "post"},
+			{name: "member denied"}, {name: "missing roles"}, {name: "wrong member"},
+			{name: "missing role ID", badRoles: `[{"name":"reader"},{"id":"other","name":"reader"}]`},
+			{name: "blank role ID", badRoles: `[{"id":"  ","name":"reader"}]`},
+			{name: "null role", badRoles: `[null,{"id":"role","name":"reader"}]`},
 		} {
 			scenario := tc.name
 			t.Run(method+"/"+scenario, func(t *testing.T) {
 				menuID := "menu"
-				change, menuChanged := menuChanges[scenario]
+				menuChanged := tc.changeAt != ""
 				changeMenu := func() {
 					languageMenuMu.Lock()
-					persistent.Role, persistent.Confirmation, persistent.User = change.id, "notice", "newer"
+					persistent.Role, persistent.Confirmation, persistent.User = tc.newMenu, "notice", "newer"
 					languageMenuMu.Unlock()
 				}
 				assigned := method == "DELETE"
@@ -148,7 +143,7 @@ func TestRoleConfirmationRetry(t *testing.T) {
 						}
 						return fakeResponse(200, `[{"id":"role","name":"reader"}]`), nil
 					case "GET guilds/group/members/member":
-						if !retry && menuChanged && !change.duringWrite {
+						if !retry && tc.changeAt == "lookup" {
 							changeMenu()
 						}
 						if !retry && tc.badRoles != "" {
@@ -166,7 +161,7 @@ func TestRoleConfirmationRetry(t *testing.T) {
 						return fakeRoleMember("role", assigned), nil
 					case method + " guilds/group/members/member/roles/role":
 						changes++
-						if !retry && change.duringWrite {
+						if !retry && tc.changeAt == "write" {
 							changeMenu()
 						}
 						assigned = method == "PUT"
@@ -175,6 +170,10 @@ func TestRoleConfirmationRetry(t *testing.T) {
 						posts++
 						if retry {
 							return fakeResponse(200, `{"id":"fresh","channel_id":"room"}`), nil
+						}
+						if tc.changeAt == "post" {
+							changeMenu()
+							return fakeResponse(200, `{"id":"late","channel_id":"room"}`), nil
 						}
 						switch scenario {
 						case "send denied":
@@ -217,26 +216,32 @@ func TestRoleConfirmationRetry(t *testing.T) {
 				wantChanges, wantPosts := 1, 1
 				switch {
 				case menuChanged:
-					wantPosts = 0
-					if !change.duringWrite {
+					if tc.changeAt != "post" {
+						wantPosts = 0
+					}
+					if tc.changeAt == "lookup" {
 						wantChanges = 0
 					}
-					want.Role, want.Confirmation, want.User = change.id, "notice", "newer"
+					want.Role, want.Confirmation, want.User = tc.newMenu, "notice", "newer"
 				case tc.badRoles != "", scenario == "member denied", scenario == "missing roles", scenario == "wrong member":
 					wantChanges, wantPosts = 0, 0
 				case scenario == "switch", scenario == "clear", scenario == "restore":
 					want.Botchannel = map[string]string{"switch": "other", "clear": "", "restore": "room"}[scenario]
 					want.Confirmation, want.User = "notice", "newer"
 				}
+				before := savedConfirmationSequence
 				react()
 				if changes != wantChanges || posts != wantPosts || len(cleanup) != 0 || !reflect.DeepEqual(persistent, want) {
 					t.Fatalf("first reaction: changes %d, posts %d, cleanup %v, state %+v", changes, posts, cleanup, persistent)
+				}
+				if menuChanged && savedConfirmationSequence != before {
+					t.Fatal("stale reaction advanced confirmation order")
 				}
 
 				changeBotChannel("room")
 				if menuChanged {
 					menuID = "replacement"
-					if change.id == "" {
+					if tc.newMenu == "" {
 						persistent.Role = menuID
 					}
 					want.Role = menuID

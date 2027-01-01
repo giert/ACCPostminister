@@ -45,6 +45,12 @@ func confirmWithChannelCheck(s *discordgo.Session, channelID, message string, ex
 		return nil, errors.New("bot channel changed during confirmation")
 	}
 	if request != nil {
+		// A role reply can finish after its menu is replaced or cleared.
+		// The post succeeded, but it must not supersede the current notice.
+		if request.roleReaction && request.id != persistent.Role {
+			languageMenuMu.Unlock()
+			return msg, nil
+		}
 		if request.sequence < savedConfirmationSequence {
 			// The late post is the only candidate for cleanup.
 			remove := request.channel.currentLocked() && !persistent.contains(msg.ID)
