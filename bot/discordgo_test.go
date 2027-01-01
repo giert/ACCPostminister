@@ -489,20 +489,38 @@ func TestIncompleteReactionEvents(t *testing.T) {
 		t.Fatalf("incomplete event: calls %v, state %+v, sequence %d to %d", calls, persistent, sequence, requestSequence)
 	}
 
-	// Only a valid administrator reaction can resume the pending cleanup.
-	event := &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
-		ChannelID: "room", MessageID: "languages", UserID: "guest", Emoji: discordgo.Emoji{Name: "second"},
-	}}
-	messageReactionAdd(s, event)
-	if len(calls) != 0 || !reflect.DeepEqual(persistent, before) {
-		t.Fatalf("guest resumed cleanup: calls %v, state %+v", calls, persistent)
-	}
-	event.UserID = "admin"
-	messageReactionAdd(s, event)
-	want := before
-	want.LangMSG, want.PendingMenuDelete, want.PendingConfirmationDelete = "", "", ""
-	if !reflect.DeepEqual(calls, []string{"DELETE/prior", "DELETE/languages"}) || !reflect.DeepEqual(persistent, want) {
-		t.Fatalf("admin retry: calls %v, state %+v", calls, persistent)
+	// Resuming cleanup requires an identified participant even with no admin list.
+	for _, tc := range []struct {
+		name    string
+		admins  []string
+		denied  []string
+		allowed string
+	}{
+		{"configured", before.AdminUsers, []string{"guest"}, "admin"},
+		{"empty list", nil, []string{" \t", ""}, "guest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls = nil
+			persistent = before
+			persistent.AdminUsers = tc.admins
+			want := persistent
+			react := func(user string) {
+				messageReactionAdd(s, &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
+					ChannelID: "room", MessageID: "languages", UserID: user, Emoji: discordgo.Emoji{Name: "second"},
+				}})
+			}
+			for _, user := range tc.denied {
+				react(user)
+				if len(calls) != 0 || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("%q resumed cleanup: calls %v, state %+v", user, calls, persistent)
+				}
+			}
+			react(tc.allowed)
+			want.LangMSG, want.PendingMenuDelete, want.PendingConfirmationDelete = "", "", ""
+			if !reflect.DeepEqual(calls, []string{"DELETE/prior", "DELETE/languages"}) || !reflect.DeepEqual(persistent, want) {
+				t.Fatalf("%q retry: calls %v, state %+v", tc.allowed, calls, persistent)
+			}
+		})
 	}
 }
 
