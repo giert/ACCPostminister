@@ -547,6 +547,83 @@ func TestRoleMenuLosesBotIdentity(t *testing.T) {
 	}
 }
 
+func TestBlankRoleEmoji(t *testing.T) {
+	for _, method := range []string{"PUT", "DELETE"} {
+		for _, tc := range []struct {
+			name  string
+			emoji discordgo.Emoji
+		}{
+			{"missing", discordgo.Emoji{}},
+			{"blank", discordgo.Emoji{Name: "  "}},
+			{"ID only", discordgo.Emoji{ID: "custom"}},
+		} {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				var requests []string
+				s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+					key := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI)
+					requests = append(requests, key)
+					switch key {
+					case "GET channels/room/messages/menu":
+						return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\n`+tc.emoji.Name+` - writer\nchoice - reader"}`), nil
+					case "GET guilds/group/roles":
+						return fakeResponse(200, `[{"id":"write","name":"writer"},{"id":"read","name":"reader"}]`), nil
+					case "GET guilds/group/members/member":
+						if method == "DELETE" {
+							return fakeResponse(200, `{"user":{"id":"member","username":"guest"},"roles":["write","read"]}`), nil
+						}
+						return fakeRoleMember("read", false), nil
+					case method + " guilds/group/members/member/roles/read":
+						return fakeResponse(204, ""), nil
+					case "POST channels/room/messages":
+						return fakeResponse(200, `{"id":"confirmed","channel_id":"room"}`), nil
+					case "GET channels/room/messages/notice":
+						return fakeResponse(200, `{"id":"notice"}`), nil
+					case "DELETE channels/room/messages/notice":
+						return fakeResponse(204, ""), nil
+					default:
+						t.Fatal("unexpected request", key)
+						return nil, nil
+					}
+				})
+				// A saved blank choice must never match a nameless reaction.
+				roles = []struct{ Name, Emoji string }{{"writer", tc.emoji.Name}, {"reader", "choice"}}
+				lang.Role.ConfirmAdd, lang.Role.ConfirmRemove = "%s added %s", "%s removed %s"
+				persistent = persistentData{
+					Role: "menu", User: "previous", Confirmation: "notice", AdminUsers: []string{"admin"},
+					LangMSG: "languages", PendingMenuDelete: "languages", PendingConfirmationDelete: "prior",
+				}
+				react := func(emoji discordgo.Emoji) {
+					event := &discordgo.MessageReaction{
+						GuildID: "group", UserID: "member", ChannelID: "room", MessageID: "menu", Emoji: emoji,
+					}
+					if method == "PUT" {
+						messageReactionAdd(s, &discordgo.MessageReactionAdd{MessageReaction: event})
+					} else {
+						messageReactionRemove(s, &discordgo.MessageReactionRemove{MessageReaction: event})
+					}
+				}
+				want, sequence := persistent, requestSequence
+				for range 2 {
+					react(tc.emoji)
+					if len(requests) != 0 || requestSequence != sequence || !reflect.DeepEqual(persistent, want) {
+						t.Fatalf("invalid reaction: requests %v, state %+v", requests, persistent)
+					}
+				}
+				react(discordgo.Emoji{Name: "choice"})
+				want.Confirmation = "confirmed"
+				expected := []string{
+					"GET channels/room/messages/menu", "GET guilds/group/roles", "GET guilds/group/members/member",
+					method + " guilds/group/members/member/roles/read", "POST channels/room/messages",
+					"GET channels/room/messages/notice", "DELETE channels/room/messages/notice",
+				}
+				if !reflect.DeepEqual(requests, expected) || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("valid reaction: requests %v, state %+v", requests, persistent)
+				}
+			})
+		}
+	}
+}
+
 func TestDiscordGoRoleReactions(t *testing.T) {
 	for _, tc := range []struct{ name, channel, guild, member, menuGuild string }{
 		{"missing channel", "", "group", "member", ""},
