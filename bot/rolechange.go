@@ -94,7 +94,14 @@ func getRole(s *discordgo.Session, guildID, name string) (*discordgo.Role, error
 	}
 
 	for _, rl := range rls {
+		if rl == nil {
+			return nil, errors.New("guild role list contains a null entry")
+		}
 		if name == rl.Name {
+			// Never substitute a later same-name role for an invalid match.
+			if strings.TrimSpace(rl.ID) == "" {
+				return nil, errors.New("matching guild role has no ID")
+			}
 			return rl, nil
 		}
 	}
