@@ -117,8 +117,16 @@ func deleteStoredMessage(s *discordgo.Session, channelID, messageID string, expe
 	if err != nil || msg == nil {
 		return err
 	}
-	if expected != nil && *expected != configuredChannel() {
+	// A menu, request or confirmation can claim the ID during the lookup.
+	languageMenuMu.Lock()
+	current := expected == nil || expected.currentLocked()
+	keep := persistent.contains(msg.ID)
+	languageMenuMu.Unlock()
+	if !current {
 		return errors.New("bot channel changed during message lookup")
+	}
+	if keep {
+		return nil
 	}
 	return deleteFoundMessage(s, channelID, msg.ID)
 }
