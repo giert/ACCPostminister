@@ -218,48 +218,65 @@ func TestRoleConfirmationRetry(t *testing.T) {
 }
 
 func TestDiscordGoRoleReactions(t *testing.T) {
-	for _, method := range []string{"PUT", "DELETE"} {
-		t.Run(method, func(t *testing.T) {
-			changes := 0
-			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
-				key := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI)
-				switch key {
-				case "GET channels/room/messages/menu":
-					return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader"}`), nil
-				case "GET guilds/group/roles":
-					return fakeResponse(200, `[{"id":"role","name":"reader"}]`), nil
-				case method + " guilds/group/members/member/roles/role":
-					changes++
-					return fakeResponse(204, ""), nil
-				case "GET guilds/group/members/member":
-					return fakeRoleMember("role", method == "DELETE"), nil
-				case "POST channels/room/messages":
-					return fakeResponse(200, `{"id":"confirmation","channel_id":"room"}`), nil
-				case "GET channels/room/messages/prior":
-					return fakeResponse(200, `{"id":"prior"}`), nil
-				case "DELETE channels/room/messages/prior":
-					return fakeResponse(204, ""), nil
-				default:
-					t.Fatalf("unexpected request %s", key)
-					return nil, nil
+	for _, tc := range []struct{ name, guild, member string }{
+		{"missing guild", "", "member"}, {"blank guild", "  ", "member"},
+		{"missing member", "group", ""}, {"blank member", "group", "  "},
+	} {
+		for _, method := range []string{"PUT", "DELETE"} {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				var changes, posts int
+				var requests []string
+				s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+					key := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI)
+					requests = append(requests, key)
+					switch key {
+					case "GET channels/room/messages/menu":
+						return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader"}`), nil
+					case "GET guilds/group/roles":
+						return fakeResponse(200, `[{"id":"role","name":"reader"}]`), nil
+					case method + " guilds/group/members/member/roles/role":
+						changes++
+						return fakeResponse(204, ""), nil
+					case "GET guilds/group/members/member":
+						return fakeRoleMember("role", method == "DELETE"), nil
+					case "POST channels/room/messages":
+						posts++
+						return fakeResponse(200, `{"id":"confirmation","channel_id":"room"}`), nil
+					case "GET channels/room/messages/prior":
+						return fakeResponse(200, `{"id":"prior"}`), nil
+					case "DELETE channels/room/messages/prior":
+						return fakeResponse(204, ""), nil
+					default:
+						t.Fatalf("unexpected request %s", key)
+						return nil, nil
+					}
+				})
+				persistent = persistentData{Role: "menu", Confirmation: "prior", AdminUsers: []string{"admin"}}
+				roles = []struct{ Name, Emoji string }{{"reader", "choice"}}
+				// The event determines the operation even if the translations match.
+				lang.Role.ConfirmAdd, lang.Role.ConfirmRemove = "%s %s", "%s %s"
+				react := func(guild, member string) {
+					event := &discordgo.MessageReaction{
+						GuildID: guild, UserID: member, ChannelID: "room", MessageID: "menu",
+						Emoji: discordgo.Emoji{Name: "choice"},
+					}
+					if method == "PUT" {
+						messageReactionAdd(s, &discordgo.MessageReactionAdd{MessageReaction: event})
+					} else {
+						messageReactionRemove(s, &discordgo.MessageReactionRemove{MessageReaction: event})
+					}
+				}
+				want := persistent
+				react(tc.guild, tc.member)
+				if len(requests) != 0 || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("incomplete event: requests %v, state %+v", requests, persistent)
+				}
+				react("group", "member")
+				want.Confirmation = "confirmation"
+				if changes != 1 || posts != 1 || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("corrected event: requests %v, state %+v", requests, persistent)
 				}
 			})
-			persistent = persistentData{Role: "menu", Confirmation: "prior", AdminUsers: []string{"admin"}}
-			roles = []struct{ Name, Emoji string }{{"reader", "choice"}}
-			// The event determines the operation even if the translations match.
-			lang.Role.ConfirmAdd, lang.Role.ConfirmRemove = "%s %s", "%s %s"
-			event := &discordgo.MessageReaction{
-				GuildID: "group", UserID: "member", ChannelID: "room", MessageID: "menu",
-				Emoji: discordgo.Emoji{Name: "choice"},
-			}
-			if method == "PUT" {
-				messageReactionAdd(s, &discordgo.MessageReactionAdd{MessageReaction: event})
-			} else {
-				messageReactionRemove(s, &discordgo.MessageReactionRemove{MessageReaction: event})
-			}
-			if changes != 1 || persistent.Confirmation != "confirmation" {
-				t.Fatalf("got %d role changes and confirmation %q", changes, persistent.Confirmation)
-			}
-		})
+		}
 	}
 }
