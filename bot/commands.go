@@ -11,9 +11,10 @@ import (
 
 // Capture arrival order and channel revision before any replies can overlap.
 type commandRequest struct {
-	id       string
-	channel  channelSnapshot
-	sequence uint64
+	id           string
+	channel      channelSnapshot
+	sequence     uint64
+	roleReaction bool // id identifies the role menu for a reaction
 }
 
 var requestSequence uint64 // guarded by languageMenuMu

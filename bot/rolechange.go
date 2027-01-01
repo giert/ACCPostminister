@@ -32,6 +32,7 @@ func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, add bool) er
 	// Order the reply with commands before any lookup can block. A reaction
 	// never replaces the saved user request with the role menu ID.
 	request := captureRequest(r.MessageID)
+	request.roleReaction = true
 	role, err := reactionRole(s, r)
 	if err != nil {
 		return err
