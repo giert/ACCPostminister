@@ -26,7 +26,7 @@ func activeRoleMessage(id string) bool {
 }
 
 func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, add bool) error {
-	if r.ChannelID == "" || strings.TrimSpace(r.GuildID) == "" || strings.TrimSpace(r.UserID) == "" {
+	if strings.TrimSpace(r.ChannelID) == "" || strings.TrimSpace(r.GuildID) == "" || strings.TrimSpace(r.UserID) == "" {
 		return nil
 	}
 	// Order the reply with commands before any lookup can block. A reaction
