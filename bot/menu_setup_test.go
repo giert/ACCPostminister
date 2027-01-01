@@ -273,7 +273,7 @@ func TestMenuCompletionPreservesNewerRequest(t *testing.T) {
 					case "PUT guilds/group/members/admin/roles/role":
 						assignments++
 					case "GET guilds/group/members/admin":
-						return fakeResponse(200, `{"user":{"username":"admin"}}`), nil
+						return fakeResponse(200, `{"user":{"id":"admin","username":"admin"},"roles":[]}`), nil
 					default:
 						t.Fatal("unexpected request", action)
 					}

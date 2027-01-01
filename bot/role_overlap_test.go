@@ -22,6 +22,7 @@ func TestOverlappingRoleCommands(t *testing.T) {
 			var hold sync.Once
 			var mu sync.Mutex
 			var calls []string
+			var assigned bool
 			record := func(call string) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -81,10 +82,11 @@ func TestOverlappingRoleCommands(t *testing.T) {
 					return fakeResponse(200, `[{"id":"reader-id","name":"reader"}]`), nil
 				case "PUT guilds/group/members/member/roles/reader-id", "DELETE guilds/group/members/member/roles/reader-id":
 					record(req.Method)
+					assigned = req.Method == "PUT"
 					return fakeResponse(204, ""), nil
 				case "GET guilds/group/members/member":
 					record("member")
-					return fakeResponse(200, `{"user":{"username":"guest"}}`), nil
+					return fakeRoleMember("reader-id", assigned), nil
 				}
 				t.Errorf("unexpected request %s", key)
 				return fakeResponse(403, `{"code":50013}`), nil
@@ -153,7 +155,7 @@ func TestOverlappingRoleCommands(t *testing.T) {
 				t.Fatalf("pending %+v, role %q, request %q", persistent.PendingRole, persistent.Role, persistent.User)
 			}
 			react()
-			check(append(want, "verify", "roles", "PUT", "member", "guest added reader", "verify", "roles", "DELETE", "member", "guest removed reader"))
+			check(append(want, "verify", "roles", "member", "PUT", "guest added reader", "verify", "roles", "member", "DELETE", "guest removed reader"))
 		})
 	}
 }

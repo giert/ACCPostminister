@@ -97,6 +97,113 @@ func checkDenial(t *testing.T, translation, want string) {
 	}
 }
 
+func fakeRoleMember(roleID string, assigned bool) *http.Response {
+	if assigned {
+		return fakeResponse(200, `{"user":{"id":"member","username":"guest"},"roles":["`+roleID+`"]}`)
+	}
+	return fakeResponse(200, `{"user":{"id":"member","username":"guest"},"roles":[]}`)
+}
+
+func TestRoleConfirmationRetry(t *testing.T) {
+	for _, method := range []string{"PUT", "DELETE"} {
+		for _, scenario := range []string{"switch", "clear", "restore", "send denied", "member denied", "missing roles", "wrong member"} {
+			t.Run(method+"/"+scenario, func(t *testing.T) {
+				assigned := method == "DELETE"
+				retry := false
+				var changes, posts int
+				var cleanup []string
+				s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+					key := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI)
+					switch key {
+					case "GET channels/room/messages/menu":
+						return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader"}`), nil
+					case "GET guilds/group/roles":
+						return fakeResponse(200, `[{"id":"role","name":"reader"}]`), nil
+					case "GET guilds/group/members/member":
+						if !retry && scenario == "member denied" {
+							return fakeResponse(403, `{"code":50013}`), nil
+						}
+						if !retry && scenario == "missing roles" {
+							return fakeResponse(200, `{"user":{"id":"member","username":"guest"}}`), nil
+						}
+						if !retry && scenario == "wrong member" {
+							return fakeResponse(200, `{"user":{"id":"other","username":"other"},"roles":[]}`), nil
+						}
+						return fakeRoleMember("role", assigned), nil
+					case method + " guilds/group/members/member/roles/role":
+						changes++
+						assigned = method == "PUT"
+						return fakeResponse(204, ""), nil
+					case "POST channels/room/messages":
+						posts++
+						if retry {
+							return fakeResponse(200, `{"id":"fresh","channel_id":"room"}`), nil
+						}
+						switch scenario {
+						case "send denied":
+							return fakeResponse(403, `{"code":50013}`), nil
+						case "switch":
+							changeBotChannel("other")
+						case "clear":
+							changeBotChannel("")
+						case "restore":
+							changeBotChannel("")
+							changeBotChannel("room")
+						}
+						persistent.Confirmation, persistent.User = "notice", "newer"
+						return fakeResponse(200, `{"id":"late","channel_id":"room"}`), nil
+					case "GET channels/room/messages/notice", "GET channels/room/messages/prior":
+						cleanup = append(cleanup, key)
+						return fakeResponse(200, `{"id":"`+strings.TrimPrefix(key, "GET channels/room/messages/")+`","channel_id":"room"}`), nil
+					case "DELETE channels/room/messages/notice", "DELETE channels/room/messages/prior":
+						cleanup = append(cleanup, key)
+						return fakeResponse(204, ""), nil
+					}
+					t.Fatal("unexpected request", key)
+					return nil, nil
+				})
+				persistent = persistentData{Role: "menu", Botchannel: "room", Confirmation: "prior", AdminUsers: []string{"admin"}}
+				roles = []struct{ Name, Emoji string }{{"reader", "choice"}}
+				lang.Role.ConfirmAdd, lang.Role.ConfirmRemove = "%s added %s", "%s removed %s"
+				react := func() {
+					event := &discordgo.MessageReaction{
+						GuildID: "group", UserID: "member", ChannelID: "room", MessageID: "menu",
+						Emoji: discordgo.Emoji{Name: "choice"},
+					}
+					if method == "PUT" {
+						messageReactionAdd(s, &discordgo.MessageReactionAdd{MessageReaction: event})
+					} else {
+						messageReactionRemove(s, &discordgo.MessageReactionRemove{MessageReaction: event})
+					}
+				}
+				want := persistent
+				completed := 1
+				switch scenario {
+				case "member denied", "missing roles", "wrong member":
+					completed = 0
+				case "switch", "clear", "restore":
+					want.Botchannel = map[string]string{"switch": "other", "clear": "", "restore": "room"}[scenario]
+					want.Confirmation, want.User = "notice", "newer"
+				}
+				react()
+				if changes != completed || posts != completed || len(cleanup) != 0 || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("first reaction: changes %d, posts %d, cleanup %v, state %+v", changes, posts, cleanup, persistent)
+				}
+
+				changeBotChannel("room")
+				retry = true
+				react()
+				target := " channels/room/messages/" + want.Confirmation
+				want.Botchannel, want.Confirmation = "room", "fresh"
+				if changes != 1 || assigned != (method == "PUT") || posts != completed+1 ||
+					!reflect.DeepEqual(cleanup, []string{"GET" + target, "DELETE" + target}) || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("retry: changes %d, posts %d, cleanup %v, state %+v", changes, posts, cleanup, persistent)
+				}
+			})
+		}
+	}
+}
+
 func TestDiscordGoRoleReactions(t *testing.T) {
 	for _, method := range []string{"PUT", "DELETE"} {
 		t.Run(method, func(t *testing.T) {
@@ -112,7 +219,7 @@ func TestDiscordGoRoleReactions(t *testing.T) {
 					changes++
 					return fakeResponse(204, ""), nil
 				case "GET guilds/group/members/member":
-					return fakeResponse(200, `{"user":{"username":"guest"}}`), nil
+					return fakeRoleMember("role", method == "DELETE"), nil
 				case "POST channels/room/messages":
 					return fakeResponse(200, `{"id":"confirmation","channel_id":"room"}`), nil
 				case "GET channels/room/messages/prior":
