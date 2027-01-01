@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"cmp"
 	"net/http"
 	"reflect"
 	"strings"
@@ -73,6 +74,72 @@ func TestCommandConfirmationRequiresMessageID(t *testing.T) {
 				t.Fatalf("valid retry: calls %v, state %+v", calls, persistent)
 			}
 		})
+	}
+}
+
+func TestCommandConfirmationChannelChange(t *testing.T) {
+	for _, command := range []string{"help", "ping"} {
+		for _, tc := range []struct{ name, channel string }{
+			{"switched", "other"},
+			{"cleared", ""},
+			{"cleared and restored", "room"},
+		} {
+			t.Run(command+"/"+tc.name, func(t *testing.T) {
+				var calls []string
+				channel, id := "room", "stale"
+				s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+					action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages(channel))
+					calls = append(calls, action)
+					switch action {
+					case "PUT/" + id + "/reactions/ack/@me", "DELETE/notice", "DELETE/newer":
+						return fakeResponse(204, ""), nil
+					case "POST":
+						if id == "stale" {
+							if tc.channel == "room" {
+								changeBotChannel("")
+							}
+							changeBotChannel(tc.channel)
+							persistent.User, persistent.Confirmation, persistent.LangMSG = "newer", "notice", "replacement"
+							return fakeResponse(200, `{"id":"late","channel_id":"room"}`), nil
+						}
+						return fakeResponse(200, `{"id":"fresh","channel_id":"`+channel+`"}`), nil
+					case "GET/notice", "GET/newer":
+						return fakeResponse(200, `{"id":"`+strings.TrimPrefix(action, "GET/")+`","channel_id":"`+channel+`"}`), nil
+					}
+					t.Fatal("unexpected request", action)
+					return nil, nil
+				})
+				l := testCommandLanguage()
+				l.Reaction, l.Help.Response = "ack", "instructions"
+				if err := activateLanguage("first", l); err != nil {
+					t.Fatal(err)
+				}
+				persistent = persistentData{
+					Botchannel: "room", AdminUsers: []string{"admin"}, User: "previous",
+					Confirmation: "prior", LangMSG: "languages", Role: "roles",
+				}
+				run := func() {
+					messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
+						ID: id, ChannelID: channel, Content: command, Author: &discordgo.User{ID: "member"},
+					}})
+				}
+				want := persistent
+				want.Botchannel, want.User, want.Confirmation, want.LangMSG = tc.channel, "newer", "notice", "replacement"
+				run()
+				expected := []string{"PUT/stale/reactions/ack/@me", "POST"}
+				if !reflect.DeepEqual(calls, expected) || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("late reply: request %q, confirmation %q, calls %v", persistent.User, persistent.Confirmation, calls)
+				}
+
+				channel, id, calls = cmp.Or(tc.channel, "room"), "retry", nil
+				run()
+				want.User, want.Confirmation = "retry", "fresh"
+				expected = []string{"PUT/retry/reactions/ack/@me", "POST", "GET/notice", "DELETE/notice", "GET/newer", "DELETE/newer"}
+				if !reflect.DeepEqual(calls, expected) || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("retry: state %+v, calls %v", persistent, calls)
+				}
+			})
+		}
 	}
 }
 
