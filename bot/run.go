@@ -230,6 +230,10 @@ func langchg(s *discordgo.Session, r *discordgo.MessageReactionAdd) error {
 	if strings.TrimSpace(r.ChannelID) == "" || strings.TrimSpace(r.UserID) == "" {
 		return nil
 	}
+	// Cleanup skips language lookup, but still requires an emoji.
+	if strings.TrimSpace(r.Emoji.Name) == "" && strings.TrimSpace(r.Emoji.ID) == "" {
+		return nil
+	}
 	id := r.MessageID
 	languageMenuMu.Lock()
 	if id == "" || id != persistent.LangMSG || id == selectingMenu || !isAdmin(r.UserID, persistent.AdminUsers) {

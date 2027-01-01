@@ -563,19 +563,20 @@ func TestLanguageMenuDeleteRetry(t *testing.T) {
 					return fakeResponse(200, `{"id":"next","channel_id":"room"}`), nil
 				case "GET/prior", "GET/confirmed":
 					return fakeResponse(200, `{"id":"`+strings.TrimPrefix(action, "GET/")+`"}`), nil
-				case "DELETE/menu", "DELETE/prior", "DELETE/confirmed", "DELETE/fresh", "PUT/fresh/reactions/second/@me":
+				case "DELETE/menu", "DELETE/prior", "DELETE/confirmed", "DELETE/fresh", "PUT/fresh/reactions/third/@me":
 				default:
 					t.Fatalf("unexpected request %s %s", req.Method, path)
 				}
 				return fakeResponse(204, ""), nil
 			})
 			persistent = persistentData{LangMSG: "menu", AdminUsers: []string{"admin"}, Confirmation: "prior"}
-			react := func(user, menu string) error {
-				return langchg(s, &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
-					UserID: user, ChannelID: "room", MessageID: menu, Emoji: discordgo.Emoji{Name: "second"},
-				}})
+			reaction := func(user, menu string, emoji discordgo.Emoji) *discordgo.MessageReactionAdd {
+				return &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
+					UserID: user, ChannelID: "room", MessageID: menu, Emoji: emoji,
+				}}
 			}
-			err := react("admin", "menu")
+			second := discordgo.Emoji{Name: "second"}
+			err := langchg(s, reaction("admin", "menu", second))
 			wantInitial := []string{"POST", "GET/prior", "DELETE/prior"}
 			if tc.failedDelete == "DELETE/menu" {
 				wantInitial = append(wantInitial, "DELETE/menu")
@@ -597,10 +598,20 @@ func TestLanguageMenuDeleteRetry(t *testing.T) {
 			}
 			before := persistent
 			requests = nil
-			if err := react("guest", "menu"); err != nil || len(requests) != 0 || !reflect.DeepEqual(persistent, before) {
+			// A confirmed selection still needs a real reaction to resume cleanup.
+			current, sequence := lang, requestSequence
+			for _, emoji := range []discordgo.Emoji{{}, {Name: " ", ID: "\t"}} {
+				messageReactionAdd(s, reaction("admin", "menu", emoji))
+				if len(requests) != 0 || !reflect.DeepEqual(persistent, before) || lang != current || requestSequence != sequence {
+					t.Fatalf("empty emoji changed the selection or retried cleanup: %v, %+v", requests, persistent)
+				}
+				checkCommandAccess(t, commands, "second-")
+			}
+			if err := langchg(s, reaction("guest", "menu", second)); err != nil || len(requests) != 0 || !reflect.DeepEqual(persistent, before) {
 				t.Fatalf("guest retried cleanup or changed state: %v, %v", err, requests)
 			}
 			if tc.replace {
+				language.Languages = map[string]string{"third": "../testdata/third.json"}
 				if err := languageReactions(s, &discordgo.Message{ID: "fresh", ChannelID: "room"}, captureRequest("")); err != nil {
 					t.Fatal(err)
 				}
@@ -608,26 +619,29 @@ func TestLanguageMenuDeleteRetry(t *testing.T) {
 					t.Fatal("replacement retained old cleanup state")
 				}
 				requests = nil
-				if err := react("admin", "menu"); err != nil || len(requests) != 0 || persistent.LangMSG != "fresh" {
+				if err := langchg(s, reaction("admin", "menu", second)); err != nil || len(requests) != 0 || persistent.LangMSG != "fresh" {
 					t.Fatalf("stale retry touched replacement: %v, %v", err, requests)
 				}
 				want := []string{"POST", "GET/confirmed", "DELETE/confirmed", "DELETE/fresh"}
-				if err := react("admin", "fresh"); err != nil || !reflect.DeepEqual(requests, want) {
-					t.Fatalf("replacement did not complete a new selection: %v, %v", err, requests)
+				err := langchg(s, reaction("admin", "fresh", discordgo.Emoji{Name: "third"}))
+				if err != nil || persistent.Language != "third" || !reflect.DeepEqual(requests, want) {
+					t.Fatalf("replacement left language %q after requests %v: %v", persistent.Language, requests, err)
 				}
+				checkCommandAccess(t, commands, "third-")
 				if posts != 2 || persistent.Confirmation != "next" || persistent.LangMSG != "" {
 					t.Fatal("replacement failed to retain the new reply and close its menu")
 				}
 				return
 			}
-			err = react("admin", "menu")
+			// A custom emoji ID alone still identifies a reaction for cleanup.
+			err = langchg(s, reaction("admin", "menu", discordgo.Emoji{ID: "custom"}))
 			if err == nil || !reflect.DeepEqual(requests, []string{tc.failedDelete}) || !reflect.DeepEqual(persistent, before) {
 				t.Fatalf("failed retry sent %v, total confirmations %d, error %v", requests, posts, err)
 			}
 			// Cleanup must work even if the language file is no longer available.
 			language.Languages["second"] = "../testdata/missing.json"
 			requests = nil
-			err = react("admin", "menu")
+			err = langchg(s, reaction("admin", "menu", second))
 			want := []string{tc.failedDelete}
 			if tc.failedDelete == "DELETE/prior" {
 				want = append(want, "DELETE/menu")
