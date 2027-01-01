@@ -112,16 +112,19 @@ func lookupStoredMessage(s *discordgo.Session, channelID, messageID string) (*di
 	return msg, nil
 }
 
+// A menu, request or confirmation can claim the ID during a lookup or before a retry.
+func messageCleanupStatus(expected *channelSnapshot, messageID string) (current, protected bool) {
+	languageMenuMu.Lock()
+	defer languageMenuMu.Unlock()
+	return expected == nil || expected.currentLocked(), persistent.contains(messageID)
+}
+
 func deleteStoredMessage(s *discordgo.Session, channelID, messageID string, expected *channelSnapshot) error {
 	msg, err := lookupStoredMessage(s, channelID, messageID)
 	if err != nil || msg == nil {
 		return err
 	}
-	// A menu, request or confirmation can claim the ID during the lookup.
-	languageMenuMu.Lock()
-	current := expected == nil || expected.currentLocked()
-	keep := persistent.contains(msg.ID)
-	languageMenuMu.Unlock()
+	current, keep := messageCleanupStatus(expected, msg.ID)
 	if !current {
 		return errors.New("bot channel changed during message lookup")
 	}
