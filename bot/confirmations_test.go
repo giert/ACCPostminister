@@ -217,6 +217,97 @@ func TestOverlappingCommandConfirmations(t *testing.T) {
 	}
 }
 
+func TestRoleAndCommandConfirmations(t *testing.T) {
+	for _, tc := range []struct{ method, command string }{{"PUT", "help"}, {"DELETE", "ping"}} {
+		for _, outcome := range []string{"sent", "failed"} {
+			t.Run(tc.command+"/"+outcome, func(t *testing.T) {
+				var cleanup []string
+				var changes, rolePosts, commandPosts int
+				var finishCommand func()
+				// Separate sessions let the newer command finish inside the role
+				// post without waiting on the same DiscordGo rate limit bucket.
+				session := func(reply string) *discordgo.Session {
+					return offlineSession(t, func(req *http.Request) (*http.Response, error) {
+						key := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI)
+						switch key {
+						case "GET channels/room/messages/menu":
+							return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader"}`), nil
+						case "GET guilds/group/roles":
+							return fakeResponse(200, `[{"id":"role","name":"reader"}]`), nil
+						case "GET guilds/group/members/member":
+							return fakeRoleMember("role", tc.method == "DELETE"), nil
+						case tc.method + " guilds/group/members/member/roles/role":
+							changes++
+							return fakeResponse(204, ""), nil
+						case "PUT channels/room/messages/newer/reactions/ack/@me", "PUT channels/room/messages/next/reactions/ack/@me":
+							return fakeResponse(204, ""), nil
+						case "POST channels/room/messages":
+							switch reply {
+							case "notice":
+								rolePosts++
+								finishCommand()
+							case "answer":
+								commandPosts++
+								if outcome == "failed" {
+									return fakeResponse(403, `{"code":50013}`), nil
+								}
+							}
+							return fakeResponse(200, `{"id":"`+reply+`","channel_id":"room"}`), nil
+						}
+						action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+						cleanup = append(cleanup, action)
+						if target, ok := strings.CutPrefix(action, "GET/"); ok {
+							return fakeResponse(200, `{"id":"`+target+`","channel_id":"room"}`), nil
+						}
+						return fakeResponse(204, ""), nil
+					})
+				}
+				role, newer, next := session("notice"), session("answer"), session("fresh")
+				l := testCommandLanguage()
+				l.Reaction, l.Help.Response = "ack", "instructions"
+				l.Role.ConfirmAdd, l.Role.ConfirmRemove = "%s added %s", "%s removed %s"
+				if err := activateLanguage("first", l); err != nil {
+					t.Fatal(err)
+				}
+				roles = []struct{ Name, Emoji string }{{"reader", "choice"}}
+				persistent = persistentData{Botchannel: "room", Role: "menu", LangMSG: "languages",
+					Confirmation: "prior", User: "previous", AdminUsers: []string{"admin"}}
+				want := persistent
+				run := func(s *discordgo.Session, id, command string) {
+					messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
+						ID: id, ChannelID: "room", Content: command, Author: &discordgo.User{ID: "member"},
+					}})
+				}
+				finishCommand = func() { run(newer, "newer", tc.command) }
+				event := &discordgo.MessageReaction{GuildID: "group", UserID: "member", ChannelID: "room",
+					MessageID: "menu", Emoji: discordgo.Emoji{Name: "choice"}}
+				if tc.method == "PUT" {
+					messageReactionAdd(role, &discordgo.MessageReactionAdd{MessageReaction: event})
+				} else {
+					messageReactionRemove(role, &discordgo.MessageReactionRemove{MessageReaction: event})
+				}
+				want.Confirmation = "notice"
+				expected := "GET/prior DELETE/prior"
+				if outcome == "sent" {
+					want.User, want.Confirmation = "newer", "answer"
+					expected += " GET/previous DELETE/previous GET/notice DELETE/notice"
+				}
+				if changes != 1 || rolePosts != 1 || commandPosts != 1 || !reflect.DeepEqual(persistent, want) || strings.Join(cleanup, " ") != expected {
+					t.Errorf("changes %d, posts %d/%d, state %+v, cleanup %v", changes, rolePosts, commandPosts, persistent, cleanup)
+				}
+
+				cleanup = nil
+				run(next, "next", "pong")
+				calls := []string{"GET/" + want.Confirmation, "DELETE/" + want.Confirmation, "GET/" + want.User, "DELETE/" + want.User}
+				want.User, want.Confirmation = "next", "fresh"
+				if changes != 1 || !reflect.DeepEqual(persistent, want) || !reflect.DeepEqual(cleanup, calls) {
+					t.Fatalf("next command: changes %d, state %+v, cleanup %v", changes, persistent, cleanup)
+				}
+			})
+		}
+	}
+}
+
 func TestPreviousConfirmationCleanup(t *testing.T) {
 	const missing = `{"code":10008,"message":"unknown message"}`
 	const denied = `{"code":50013,"message":"missing permissions"}`

@@ -29,7 +29,9 @@ func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, add bool) er
 	if r.ChannelID == "" {
 		return nil
 	}
-	channel := configuredChannel()
+	// Order the reply with commands before any lookup can block. A reaction
+	// never replaces the saved user request with the role menu ID.
+	request := captureRequest(r.MessageID)
 	role, err := reactionRole(s, r)
 	if err != nil {
 		return err
@@ -57,7 +59,7 @@ func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, add bool) er
 	}
 
 	text := fmt.Sprintf(confirmation, member.User.Username, role.Name)
-	_, err = confirmWithChannelCheck(s, r.ChannelID, text, &channel, nil)
+	_, err = confirmWithChannelCheck(s, r.ChannelID, text, &request.channel, request)
 	return errors.Wrapf(err, "while confirming roles for user %s", r.UserID)
 }
 
