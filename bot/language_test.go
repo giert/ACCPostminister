@@ -633,6 +633,79 @@ func TestLanguageMenuDeleteRetry(t *testing.T) {
 	}
 }
 
+func TestLanguageCleanupProtectedConfirmation(t *testing.T) {
+	original := language.Languages
+	t.Cleanup(func() { language.Languages = original })
+	language.Languages = map[string]string{"second": "../testdata/second.json"}
+
+	for _, scenario := range []string{"ordinary", "during lookup", "before retry"} {
+		t.Run(scenario, func(t *testing.T) {
+			var calls []string
+			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+				action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+				calls = append(calls, action)
+				switch action {
+				case "POST":
+					return fakeResponse(200, `{"id":"confirmed","channel_id":"room"}`), nil
+				case "GET/prior":
+					if scenario == "during lookup" {
+						languageMenuMu.Lock()
+						persistent.Help, persistent.Confirmation = "prior", "newer"
+						languageMenuMu.Unlock()
+					}
+					return fakeResponse(200, `{"id":"prior","channel_id":"room"}`), nil
+				case "DELETE/prior":
+					if scenario == "before retry" {
+						return fakeResponse(403, `{"code":50013}`), nil
+					}
+					return fakeResponse(204, ""), nil
+				case "DELETE/menu":
+					return fakeResponse(204, ""), nil
+				}
+				t.Fatal("unexpected request", action)
+				return nil, nil
+			})
+			persistent = persistentData{Botchannel: "room", AdminUsers: []string{"admin"}, LangMSG: "menu", Confirmation: "prior"}
+			react := func(user string) error {
+				return langchg(s, &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
+					UserID: user, ChannelID: "room", MessageID: "menu", Emoji: discordgo.Emoji{Name: "second"},
+				}})
+			}
+			want := persistent
+			want.Language, want.Confirmation = "second", "confirmed"
+			err := react("admin")
+			expected := []string{"POST", "GET/prior"}
+			switch scenario {
+			case "ordinary":
+				expected = append(expected, "DELETE/prior")
+			case "during lookup":
+				want.Help, want.Confirmation = "prior", "newer"
+			case "before retry":
+				want.PendingMenuDelete, want.PendingConfirmationDelete = "menu", "prior"
+				expected = append(expected, "DELETE/prior")
+				if err == nil || !reflect.DeepEqual(calls, expected) || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("failed deletion: %v, calls %v, state %+v", err, calls, persistent)
+				}
+				persistent.Role, want.Role = "prior", "prior"
+				if err := react("guest"); err != nil || !reflect.DeepEqual(calls, expected) || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("guest retry: %v, calls %v, state %+v", err, calls, persistent)
+				}
+				err = react("admin")
+				want.PendingMenuDelete, want.PendingConfirmationDelete = "", ""
+			}
+			want.LangMSG = ""
+			expected = append(expected, "DELETE/menu")
+			if err != nil || !reflect.DeepEqual(calls, expected) || !reflect.DeepEqual(persistent, want) {
+				t.Fatalf("cleanup: %v, calls %v, state %+v", err, calls, persistent)
+			}
+			if err := react("admin"); err != nil || !reflect.DeepEqual(calls, expected) || !reflect.DeepEqual(persistent, want) {
+				t.Fatalf("replay: %v, calls %v, state %+v", err, calls, persistent)
+			}
+			checkCommandAccess(t, commands, "second-")
+		})
+	}
+}
+
 func TestLanguageCleanupChannelChange(t *testing.T) {
 	for _, tc := range []struct {
 		name, destination, interrupt string
