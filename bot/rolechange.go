@@ -61,6 +61,11 @@ func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, add bool) er
 		if err := action(r.GuildID, r.UserID, role.ID); err != nil {
 			return err
 		}
+		// The write succeeded. If the menu changed while it was in flight,
+		// keep the membership change and leave the newer confirmation alone.
+		if !activeRoleMessage(r.MessageID) {
+			return nil
+		}
 	}
 
 	text := fmt.Sprintf(confirmation, member.User.Username, role.Name)

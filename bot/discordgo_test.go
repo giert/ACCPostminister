@@ -105,11 +105,20 @@ func fakeRoleMember(roleID string, assigned bool) *http.Response {
 }
 
 func TestRoleConfirmationRetry(t *testing.T) {
-	menuChanges := map[string]string{"menu replaced": "replacement", "menu cleared": ""}
+	menuChanges := map[string]struct {
+		id          string
+		duringWrite bool
+	}{
+		"menu replaced":              {"replacement", false},
+		"menu cleared":               {"", false},
+		"menu replaced during write": {"replacement", true},
+		"menu cleared during write":  {"", true},
+	}
 	for _, method := range []string{"PUT", "DELETE"} {
 		for _, tc := range []struct{ name, badRoles string }{
 			{"switch", ""}, {"clear", ""}, {"restore", ""}, {"send denied", ""},
 			{"menu replaced", ""}, {"menu cleared", ""},
+			{"menu replaced during write", ""}, {"menu cleared during write", ""},
 			{"member denied", ""}, {"missing roles", ""}, {"wrong member", ""},
 			{"missing role ID", `[{"name":"reader"},{"id":"other","name":"reader"}]`},
 			{"blank role ID", `[{"id":"  ","name":"reader"}]`},
@@ -118,7 +127,12 @@ func TestRoleConfirmationRetry(t *testing.T) {
 			scenario := tc.name
 			t.Run(method+"/"+scenario, func(t *testing.T) {
 				menuID := "menu"
-				newMenu, menuChanged := menuChanges[scenario]
+				change, menuChanged := menuChanges[scenario]
+				changeMenu := func() {
+					languageMenuMu.Lock()
+					persistent.Role, persistent.Confirmation, persistent.User = change.id, "notice", "newer"
+					languageMenuMu.Unlock()
+				}
 				assigned := method == "DELETE"
 				retry := false
 				var changes, posts int
@@ -134,11 +148,8 @@ func TestRoleConfirmationRetry(t *testing.T) {
 						}
 						return fakeResponse(200, `[{"id":"role","name":"reader"}]`), nil
 					case "GET guilds/group/members/member":
-						if !retry && menuChanged {
-							// Change the active menu before returning the pending member read.
-							languageMenuMu.Lock()
-							persistent.Role, persistent.Confirmation, persistent.User = newMenu, "notice", "newer"
-							languageMenuMu.Unlock()
+						if !retry && menuChanged && !change.duringWrite {
+							changeMenu()
 						}
 						if !retry && tc.badRoles != "" {
 							t.Error("member lookup after malformed role data")
@@ -155,6 +166,9 @@ func TestRoleConfirmationRetry(t *testing.T) {
 						return fakeRoleMember("role", assigned), nil
 					case method + " guilds/group/members/member/roles/role":
 						changes++
+						if !retry && change.duringWrite {
+							changeMenu()
+						}
 						assigned = method == "PUT"
 						return fakeResponse(204, ""), nil
 					case "POST channels/room/messages":
@@ -200,26 +214,29 @@ func TestRoleConfirmationRetry(t *testing.T) {
 					}
 				}
 				want := persistent
-				completed := 1
+				wantChanges, wantPosts := 1, 1
 				switch {
 				case menuChanged:
-					completed = 0
-					want.Role, want.Confirmation, want.User = newMenu, "notice", "newer"
+					wantPosts = 0
+					if !change.duringWrite {
+						wantChanges = 0
+					}
+					want.Role, want.Confirmation, want.User = change.id, "notice", "newer"
 				case tc.badRoles != "", scenario == "member denied", scenario == "missing roles", scenario == "wrong member":
-					completed = 0
+					wantChanges, wantPosts = 0, 0
 				case scenario == "switch", scenario == "clear", scenario == "restore":
 					want.Botchannel = map[string]string{"switch": "other", "clear": "", "restore": "room"}[scenario]
 					want.Confirmation, want.User = "notice", "newer"
 				}
 				react()
-				if changes != completed || posts != completed || len(cleanup) != 0 || !reflect.DeepEqual(persistent, want) {
+				if changes != wantChanges || posts != wantPosts || len(cleanup) != 0 || !reflect.DeepEqual(persistent, want) {
 					t.Fatalf("first reaction: changes %d, posts %d, cleanup %v, state %+v", changes, posts, cleanup, persistent)
 				}
 
 				changeBotChannel("room")
 				if menuChanged {
 					menuID = "replacement"
-					if newMenu == "" {
+					if change.id == "" {
 						persistent.Role = menuID
 					}
 					want.Role = menuID
@@ -228,7 +245,7 @@ func TestRoleConfirmationRetry(t *testing.T) {
 				react()
 				target := " channels/room/messages/" + want.Confirmation
 				want.Botchannel, want.Confirmation = "room", "fresh"
-				if changes != 1 || assigned != (method == "PUT") || posts != completed+1 ||
+				if changes != 1 || assigned != (method == "PUT") || posts != wantPosts+1 ||
 					!reflect.DeepEqual(cleanup, []string{"GET" + target, "DELETE" + target}) || !reflect.DeepEqual(persistent, want) {
 					t.Fatalf("retry: changes %d, posts %d, cleanup %v, state %+v", changes, posts, cleanup, persistent)
 				}
