@@ -63,14 +63,16 @@ func TestDiscordGoIntents(t *testing.T) {
 	}
 }
 
-func TestCommandRequiresAuthor(t *testing.T) {
+func TestCommandRequiresAuthorAndMessageID(t *testing.T) {
 	for _, tc := range []struct {
-		name, command string
-		author        *discordgo.User
+		name, command, id string
+		author            *discordgo.User
 	}{
-		{"empty ID", "unset", &discordgo.User{}},
-		{"blank ID", "ping", &discordgo.User{ID: " \t\n"}},
-		{"missing author", "unset", nil},
+		{"empty author ID", "unset", "request", &discordgo.User{}},
+		{"blank author ID", "ping", "request", &discordgo.User{ID: " \t\n"}},
+		{"missing author", "unset", "request", nil},
+		{"missing message ID", "unset", "", &discordgo.User{ID: "admin"}},
+		{"blank message ID", "ping", "   ", &discordgo.User{ID: "guest"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
@@ -85,24 +87,24 @@ func TestCommandRequiresAuthor(t *testing.T) {
 					}
 					calls = append(calls, reply.Content)
 					return fakeResponse(200, `{"id":"confirmed","channel_id":"room"}`), nil
-				case "PUT/request/reactions/ack/@me", "DELETE/prior":
+				case "PUT/request/reactions/ack/@me", "DELETE/prior", "DELETE/previous":
 					calls = append(calls, action)
 					return fakeResponse(204, ""), nil
-				case "GET/prior":
+				case "GET/prior", "GET/previous":
 					calls = append(calls, action)
-					return fakeResponse(200, `{"id":"prior"}`), nil
+					return fakeResponse(200, `{"id":"`+strings.TrimPrefix(action, "GET/")+`"}`), nil
 				}
 				t.Fatal("unexpected request", action)
 				return nil, nil
 			})
 			l := testCommandLanguage()
 			l.Reaction, l.AdminError, l.UnsetBotChannel.Response = "ack", "restricted", "unset confirmed"
-			persistent = persistentData{Botchannel: "room", AdminUsers: []string{"admin"}, Confirmation: "prior"}
+			persistent = persistentData{Botchannel: "room", AdminUsers: []string{"admin"}, Confirmation: "prior", User: "previous"}
 			if err := activateLanguage("test", l); err != nil {
 				t.Fatal(err)
 			}
 			event := &discordgo.MessageCreate{Message: &discordgo.Message{
-				ID: "request", ChannelID: "room", Content: tc.command, Author: tc.author,
+				ID: tc.id, ChannelID: "room", Content: tc.command, Author: tc.author,
 			}}
 			before, sequence := persistent, requestSequence
 			messageCreate(s, event)
@@ -110,7 +112,7 @@ func TestCommandRequiresAuthor(t *testing.T) {
 				t.Fatalf("malformed command: calls %v, state %+v, sequence %d to %d", calls, persistent, sequence, requestSequence)
 			}
 
-			event.Author = &discordgo.User{ID: "guest"}
+			event.ID, event.Author = "request", &discordgo.User{ID: "guest"}
 			wantState := before
 			reply := "Pong!"
 			if tc.command == "unset" {
@@ -124,7 +126,7 @@ func TestCommandRequiresAuthor(t *testing.T) {
 			}
 			messageCreate(s, event)
 			wantState.User, wantState.Confirmation = "request", "confirmed"
-			want := []string{"PUT/request/reactions/ack/@me", reply, "GET/prior", "DELETE/prior"}
+			want := []string{"PUT/request/reactions/ack/@me", reply, "GET/prior", "DELETE/prior", "GET/previous", "DELETE/previous"}
 			if !reflect.DeepEqual(calls, want) || !reflect.DeepEqual(persistent, wantState) {
 				t.Fatalf("valid retry: calls %v, state %+v", calls, persistent)
 			}

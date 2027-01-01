@@ -34,7 +34,8 @@ func Run(s *discordgo.Session) error {
 
 func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	// Ignore malformed events before they can affect command ordering.
-	if m == nil || m.Message == nil || m.Author == nil || strings.TrimSpace(m.Author.ID) == "" {
+	if m == nil || m.Message == nil || m.Author == nil ||
+		strings.TrimSpace(m.ID) == "" || strings.TrimSpace(m.Author.ID) == "" {
 		return
 	}
 	request := captureRequest(m.ID)
