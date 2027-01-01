@@ -442,6 +442,47 @@ func TestRoleConfirmationCleanup(t *testing.T) {
 	}
 }
 
+func TestIncompleteReactionEvents(t *testing.T) {
+	var calls []string
+	s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+		action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+		calls = append(calls, action)
+		return fakeResponse(204, ""), nil
+	})
+	persistent = persistentData{
+		Botchannel: "room", AdminUsers: []string{"admin"}, Role: "roles", LangMSG: "languages",
+		Confirmation: "confirmed", PendingMenuDelete: "languages", PendingConfirmationDelete: "prior",
+	}
+	before, sequence := persistent, requestSequence
+	t.Run("add", func(t *testing.T) {
+		messageReactionAdd(s, &discordgo.MessageReactionAdd{})
+		messageReactionAdd(s, nil)
+	})
+	t.Run("remove", func(t *testing.T) {
+		messageReactionRemove(s, &discordgo.MessageReactionRemove{})
+		messageReactionRemove(s, nil)
+	})
+	if len(calls) != 0 || !reflect.DeepEqual(persistent, before) || requestSequence != sequence {
+		t.Fatalf("incomplete event: calls %v, state %+v, sequence %d to %d", calls, persistent, sequence, requestSequence)
+	}
+
+	// Only a valid administrator reaction can resume the pending cleanup.
+	event := &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
+		ChannelID: "room", MessageID: "languages", UserID: "guest", Emoji: discordgo.Emoji{Name: "second"},
+	}}
+	messageReactionAdd(s, event)
+	if len(calls) != 0 || !reflect.DeepEqual(persistent, before) {
+		t.Fatalf("guest resumed cleanup: calls %v, state %+v", calls, persistent)
+	}
+	event.UserID = "admin"
+	messageReactionAdd(s, event)
+	want := before
+	want.LangMSG, want.PendingMenuDelete, want.PendingConfirmationDelete = "", "", ""
+	if !reflect.DeepEqual(calls, []string{"DELETE/prior", "DELETE/languages"}) || !reflect.DeepEqual(persistent, want) {
+		t.Fatalf("admin retry: calls %v, state %+v", calls, persistent)
+	}
+}
+
 func TestDiscordGoRoleReactions(t *testing.T) {
 	for _, tc := range []struct{ name, channel, guild, member, menuGuild string }{
 		{"missing channel", "", "group", "member", ""},
