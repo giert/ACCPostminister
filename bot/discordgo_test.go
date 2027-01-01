@@ -63,6 +63,75 @@ func TestDiscordGoIntents(t *testing.T) {
 	}
 }
 
+func TestCommandRequiresAuthor(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		author        *discordgo.User
+	}{
+		{"empty ID", "unset", &discordgo.User{}},
+		{"blank ID", "ping", &discordgo.User{ID: " \t\n"}},
+		{"missing author", "unset", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			var calls []string
+			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+				action := req.Method + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+				switch action {
+				case "POST":
+					var reply discordgo.MessageSend
+					if err := json.NewDecoder(req.Body).Decode(&reply); err != nil {
+						t.Fatal(err)
+					}
+					calls = append(calls, reply.Content)
+					return fakeResponse(200, `{"id":"confirmed","channel_id":"room"}`), nil
+				case "PUT/request/reactions/ack/@me", "DELETE/prior":
+					calls = append(calls, action)
+					return fakeResponse(204, ""), nil
+				case "GET/prior":
+					calls = append(calls, action)
+					return fakeResponse(200, `{"id":"prior"}`), nil
+				}
+				t.Fatal("unexpected request", action)
+				return nil, nil
+			})
+			l := testCommandLanguage()
+			l.Reaction, l.AdminError, l.UnsetBotChannel.Response = "ack", "restricted", "unset confirmed"
+			persistent = persistentData{Botchannel: "room", AdminUsers: []string{"admin"}, Confirmation: "prior"}
+			if err := activateLanguage("test", l); err != nil {
+				t.Fatal(err)
+			}
+			event := &discordgo.MessageCreate{Message: &discordgo.Message{
+				ID: "request", ChannelID: "room", Content: tc.command, Author: tc.author,
+			}}
+			before, sequence := persistent, requestSequence
+			messageCreate(s, event)
+			if len(calls) != 0 || !reflect.DeepEqual(persistent, before) || requestSequence != sequence {
+				t.Fatalf("malformed command: calls %v, state %+v, sequence %d to %d", calls, persistent, sequence, requestSequence)
+			}
+
+			event.Author = &discordgo.User{ID: "guest"}
+			wantState := before
+			reply := "Pong!"
+			if tc.command == "unset" {
+				messageCreate(s, event)
+				if !reflect.DeepEqual(calls, []string{"restricted"}) || !reflect.DeepEqual(persistent, before) {
+					t.Fatalf("guest denial: calls %v, state %+v", calls, persistent)
+				}
+				calls = nil
+				event.Author = &discordgo.User{ID: "admin"}
+				reply, wantState.Botchannel = "unset confirmed", ""
+			}
+			messageCreate(s, event)
+			wantState.User, wantState.Confirmation = "request", "confirmed"
+			want := []string{"PUT/request/reactions/ack/@me", reply, "GET/prior", "DELETE/prior"}
+			if !reflect.DeepEqual(calls, want) || !reflect.DeepEqual(persistent, wantState) {
+				t.Fatalf("valid retry: calls %v, state %+v", calls, persistent)
+			}
+		})
+	}
+}
+
 func TestDiscordGoPermissionDenied(t *testing.T) {
 	t.Run("translated", func(t *testing.T) { checkDenial(t, "restricted", "restricted") })
 	t.Run("blank translation", func(t *testing.T) { checkDenial(t, "  ", "This command requires an administrator.") })
