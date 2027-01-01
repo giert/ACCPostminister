@@ -141,7 +141,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 }
 
 func messageReactionAdd(s *discordgo.Session, r *discordgo.MessageReactionAdd) {
-	if r.UserID == s.State.User.ID {
+	if r == nil || r.MessageReaction == nil || r.UserID == s.State.User.ID {
 		return
 	}
 
@@ -315,7 +315,7 @@ func messageMissing(err error) bool {
 }
 
 func messageReactionRemove(s *discordgo.Session, r *discordgo.MessageReactionRemove) {
-	if !activeRoleMessage(r.MessageID) || r.UserID == s.State.User.ID {
+	if r == nil || r.MessageReaction == nil || !activeRoleMessage(r.MessageID) || r.UserID == s.State.User.ID {
 		return
 	}
 
