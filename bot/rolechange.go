@@ -29,6 +29,10 @@ func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, add bool) er
 	if strings.TrimSpace(r.ChannelID) == "" || strings.TrimSpace(r.GuildID) == "" || strings.TrimSpace(r.UserID) == "" {
 		return nil
 	}
+	// Roles are matched by emoji name. Never match a blank saved choice.
+	if strings.TrimSpace(r.Emoji.Name) == "" {
+		return nil
+	}
 	// Order the reply with commands before any lookup can block. A reaction
 	// never replaces the saved user request with the role menu ID.
 	request := captureRequest(r.MessageID)
