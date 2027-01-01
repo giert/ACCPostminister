@@ -84,10 +84,12 @@ func TestLanguageMenuReactions(t *testing.T) {
 				before := persistent
 				react(user, channel)
 				if lang != first || !reflect.DeepEqual(persistent, before) || len(requests) != 0 {
-					t.Fatalf("%s in %q left selection %q and made requests %v", user, channel, persistent.Language, requests)
+					t.Fatalf("%q in %q left selection %q and made requests %v", user, channel, persistent.Language, requests)
 				}
 				checkCommandAccess(t, commands, "")
 			}
+			checkIgnored("", "room")
+			checkIgnored(" \t", "room")
 			if len(tc.admins) != 0 {
 				checkIgnored("guest", "room")
 			}
@@ -1008,7 +1010,7 @@ func TestFailedLanguageChangeKeepsSelection(t *testing.T) {
 	lang = language.Language{AdminError: "previous denial"}
 	before, selection := lang, persistent
 	event := &discordgo.MessageReactionAdd{MessageReaction: &discordgo.MessageReaction{
-		ChannelID: "room", MessageID: "menu", Emoji: discordgo.Emoji{Name: "unknown"},
+		UserID: "guest", ChannelID: "room", MessageID: "menu", Emoji: discordgo.Emoji{Name: "unknown"},
 	}}
 	if err := langchg(s, event); err == nil {
 		t.Fatal("expected a language load error")

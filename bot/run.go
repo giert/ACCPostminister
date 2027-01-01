@@ -227,7 +227,7 @@ var errLanguageMenuChannel = errors.New("language menu is outside the configured
 var errLanguageChannelChanged = errors.New("bot channel changed during language confirmation")
 
 func langchg(s *discordgo.Session, r *discordgo.MessageReactionAdd) error {
-	if strings.TrimSpace(r.ChannelID) == "" {
+	if strings.TrimSpace(r.ChannelID) == "" || strings.TrimSpace(r.UserID) == "" {
 		return nil
 	}
 	id := r.MessageID
