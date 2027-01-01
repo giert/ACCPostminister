@@ -105,9 +105,11 @@ func fakeRoleMember(roleID string, assigned bool) *http.Response {
 }
 
 func TestRoleConfirmationRetry(t *testing.T) {
+	menuChanges := map[string]string{"menu replaced": "replacement", "menu cleared": ""}
 	for _, method := range []string{"PUT", "DELETE"} {
 		for _, tc := range []struct{ name, badRoles string }{
 			{"switch", ""}, {"clear", ""}, {"restore", ""}, {"send denied", ""},
+			{"menu replaced", ""}, {"menu cleared", ""},
 			{"member denied", ""}, {"missing roles", ""}, {"wrong member", ""},
 			{"missing role ID", `[{"name":"reader"},{"id":"other","name":"reader"}]`},
 			{"blank role ID", `[{"id":"  ","name":"reader"}]`},
@@ -115,6 +117,8 @@ func TestRoleConfirmationRetry(t *testing.T) {
 		} {
 			scenario := tc.name
 			t.Run(method+"/"+scenario, func(t *testing.T) {
+				menuID := "menu"
+				newMenu, menuChanged := menuChanges[scenario]
 				assigned := method == "DELETE"
 				retry := false
 				var changes, posts int
@@ -122,14 +126,20 @@ func TestRoleConfirmationRetry(t *testing.T) {
 				s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
 					key := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI)
 					switch key {
-					case "GET channels/room/messages/menu":
-						return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader"}`), nil
+					case "GET channels/room/messages/" + menuID:
+						return fakeResponse(200, `{"id":"`+menuID+`","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader"}`), nil
 					case "GET guilds/group/roles":
 						if !retry && tc.badRoles != "" {
 							return fakeResponse(200, tc.badRoles), nil
 						}
 						return fakeResponse(200, `[{"id":"role","name":"reader"}]`), nil
 					case "GET guilds/group/members/member":
+						if !retry && menuChanged {
+							// Change the active menu before returning the pending member read.
+							languageMenuMu.Lock()
+							persistent.Role, persistent.Confirmation, persistent.User = newMenu, "notice", "newer"
+							languageMenuMu.Unlock()
+						}
 						if !retry && tc.badRoles != "" {
 							t.Error("member lookup after malformed role data")
 						}
@@ -180,7 +190,7 @@ func TestRoleConfirmationRetry(t *testing.T) {
 				lang.Role.ConfirmAdd, lang.Role.ConfirmRemove = "%s added %s", "%s removed %s"
 				react := func() {
 					event := &discordgo.MessageReaction{
-						GuildID: "group", UserID: "member", ChannelID: "room", MessageID: "menu",
+						GuildID: "group", UserID: "member", ChannelID: "room", MessageID: menuID,
 						Emoji: discordgo.Emoji{Name: "choice"},
 					}
 					if method == "PUT" {
@@ -192,6 +202,9 @@ func TestRoleConfirmationRetry(t *testing.T) {
 				want := persistent
 				completed := 1
 				switch {
+				case menuChanged:
+					completed = 0
+					want.Role, want.Confirmation, want.User = newMenu, "notice", "newer"
 				case tc.badRoles != "", scenario == "member denied", scenario == "missing roles", scenario == "wrong member":
 					completed = 0
 				case scenario == "switch", scenario == "clear", scenario == "restore":
@@ -204,6 +217,13 @@ func TestRoleConfirmationRetry(t *testing.T) {
 				}
 
 				changeBotChannel("room")
+				if menuChanged {
+					menuID = "replacement"
+					if newMenu == "" {
+						persistent.Role = menuID
+					}
+					want.Role = menuID
+				}
 				retry = true
 				react()
 				target := " channels/room/messages/" + want.Confirmation
