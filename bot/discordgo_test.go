@@ -259,6 +259,93 @@ func TestRoleConfirmationRetry(t *testing.T) {
 	}
 }
 
+func TestRoleConfirmationCleanup(t *testing.T) {
+	for _, method := range []string{"PUT", "DELETE"} {
+		for _, scenario := range []string{"ordinary", "now help", "now language menu"} {
+			t.Run(method+"/"+scenario, func(t *testing.T) {
+				assigned := method == "DELETE"
+				var changes, posts int
+				var cleanup []string
+				s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+					key := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointAPI)
+					switch key {
+					case "GET channels/room/messages/menu":
+						return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader"}`), nil
+					case "GET guilds/group/roles":
+						return fakeResponse(200, `[{"id":"role","name":"reader"}]`), nil
+					case "GET guilds/group/members/member":
+						return fakeRoleMember("role", assigned), nil
+					case method + " guilds/group/members/member/roles/role":
+						changes++
+						assigned = method == "PUT"
+						return fakeResponse(204, ""), nil
+					case "POST channels/room/messages":
+						posts++
+						if posts == 1 {
+							return fakeResponse(200, `{"id":"first","channel_id":"room"}`), nil
+						}
+						return fakeResponse(200, `{"id":"fresh","channel_id":"room"}`), nil
+					case "GET channels/room/messages/prior":
+						cleanup = append(cleanup, key)
+						// A different operation claims this message while the lookup is pending.
+						languageMenuMu.Lock()
+						switch scenario {
+						case "now help":
+							persistent.Help = "prior"
+						case "now language menu":
+							persistent.LangMSG, persistent.Confirmation, persistent.User = "prior", "notice", "newer"
+						}
+						languageMenuMu.Unlock()
+						return fakeResponse(200, `{"id":"prior"}`), nil
+					case "GET channels/room/messages/first", "GET channels/room/messages/notice":
+						cleanup = append(cleanup, key)
+						return fakeResponse(200, `{"id":"`+strings.TrimPrefix(key, "GET channels/room/messages/")+`"}`), nil
+					case "DELETE channels/room/messages/prior", "DELETE channels/room/messages/first", "DELETE channels/room/messages/notice":
+						cleanup = append(cleanup, key)
+						return fakeResponse(204, ""), nil
+					}
+					t.Fatal("unexpected request", key)
+					return nil, nil
+				})
+				persistent = persistentData{Botchannel: "room", Role: "menu", Confirmation: "prior", AdminUsers: []string{"admin"}}
+				roles = []struct{ Name, Emoji string }{{"reader", "choice"}}
+				lang.Role.ConfirmAdd, lang.Role.ConfirmRemove = "%s added %s", "%s removed %s"
+				react := func() {
+					event := &discordgo.MessageReaction{GuildID: "group", UserID: "member", ChannelID: "room",
+						MessageID: "menu", Emoji: discordgo.Emoji{Name: "choice"}}
+					if method == "PUT" {
+						messageReactionAdd(s, &discordgo.MessageReactionAdd{MessageReaction: event})
+					} else {
+						messageReactionRemove(s, &discordgo.MessageReactionRemove{MessageReaction: event})
+					}
+				}
+				want := persistent
+				want.Confirmation = "first"
+				expected := []string{"GET channels/room/messages/prior"}
+				switch scenario {
+				case "ordinary":
+					expected = append(expected, "DELETE channels/room/messages/prior")
+				case "now help":
+					want.Help = "prior"
+				case "now language menu":
+					want.LangMSG, want.Confirmation, want.User = "prior", "notice", "newer"
+				}
+				react()
+				if changes != 1 || posts != 1 || assigned != (method == "PUT") || !reflect.DeepEqual(cleanup, expected) || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("changes %d, posts %d, cleanup %v, state %+v", changes, posts, cleanup, persistent)
+				}
+				cleanup = nil
+				react()
+				target := " channels/room/messages/" + want.Confirmation
+				want.Confirmation = "fresh"
+				if changes != 1 || posts != 2 || !reflect.DeepEqual(cleanup, []string{"GET" + target, "DELETE" + target}) || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("fresh reaction: changes %d, posts %d, cleanup %v, state %+v", changes, posts, cleanup, persistent)
+				}
+			})
+		}
+	}
+}
+
 func TestDiscordGoRoleReactions(t *testing.T) {
 	for _, tc := range []struct{ name, guild, member, menuGuild string }{
 		{"missing guild", "", "member", ""}, {"blank guild", "  ", "member", ""},
