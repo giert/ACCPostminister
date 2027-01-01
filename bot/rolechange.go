@@ -52,6 +52,11 @@ func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, add bool) er
 		action, confirmation = s.GuildMemberRoleAdd, lang.Role.ConfirmAdd
 	}
 	commandMu.RUnlock()
+	// The menu may have been cleared or replaced during the lookups.
+	// Even a retry that needs only a confirmation must still be current.
+	if !activeRoleMessage(r.MessageID) {
+		return nil
+	}
 	if slices.Contains(member.Roles, role.ID) != add {
 		if err := action(r.GuildID, r.UserID, role.ID); err != nil {
 			return err
