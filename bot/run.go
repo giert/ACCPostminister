@@ -145,7 +145,7 @@ func messageReactionAdd(s *discordgo.Session, r *discordgo.MessageReactionAdd) {
 	}
 
 	if activeRoleMessage(r.MessageID) {
-		err := rolechange(s, r.MessageReaction, s.GuildMemberRoleAdd, lang.Role.ConfirmAdd)
+		err := rolechange(s, r.MessageReaction, true)
 		if err != nil {
 			log.Printf("while processing reaction on channel %s: %v", r.ChannelID, err)
 		}
@@ -311,7 +311,7 @@ func messageReactionRemove(s *discordgo.Session, r *discordgo.MessageReactionRem
 		return
 	}
 
-	err := rolechange(s, r.MessageReaction, s.GuildMemberRoleRemove, lang.Role.ConfirmRemove)
+	err := rolechange(s, r.MessageReaction, false)
 	if err != nil {
 		log.Printf("while processing reaction on channel %s: %v", r.ChannelID, err)
 	}

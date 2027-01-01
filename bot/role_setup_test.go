@@ -52,7 +52,7 @@ func TestRoleSetupRetry(t *testing.T) {
 					changes = append(changes, req.Method)
 					return fakeResponse(204, ""), nil
 				case "GET guilds/group/members/member":
-					return fakeResponse(200, `{"user":{"username":"guest"}}`), nil
+					return fakeRoleMember("reader-id", len(changes) == 1), nil
 				case "GET channels/room/messages/first", "GET channels/room/messages/blocked", "GET channels/room/messages/prior":
 					return fakeResponse(404, `{"code":10008}`), nil
 				}

@@ -53,7 +53,7 @@ func TestRoleStartup(t *testing.T) {
 					removes++
 					return fakeResponse(204, ""), nil
 				case "GET guilds/group/members/member":
-					return fakeResponse(200, `{"user":{"username":"guest"}}`), nil
+					return fakeRoleMember("role", adds > removes), nil
 				case "POST channels/room/messages":
 					replies++
 					return fakeResponse(200, `{"id":"reply","channel_id":"room"}`), nil

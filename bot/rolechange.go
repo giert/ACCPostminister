@@ -9,8 +9,6 @@ import (
 	"github.com/pkg/errors"
 )
 
-type roleAction func(guildID, userID, roleID string, options ...discordgo.RequestOption) error
-
 var roles = []struct {
 	Name  string
 	Emoji string
@@ -27,50 +25,64 @@ func activeRoleMessage(id string) bool {
 	return id != "" && id == persistent.Role
 }
 
-func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, action roleAction, confirmation string) error {
+func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, add bool) error {
 	if r.ChannelID == "" {
 		return nil
 	}
-	rl, err := doRolechange(s, r, action)
+	channel := configuredChannel()
+	role, err := reactionRole(s, r)
 	if err != nil {
 		return err
 	}
 
-	usr, err := s.GuildMember(r.GuildID, r.UserID)
+	// A previous attempt may have changed membership but failed to confirm.
+	// Read the current roles before deciding whether another write is needed.
+	member, err := s.GuildMember(r.GuildID, r.UserID)
 	if err != nil {
 		return err
 	}
-
-	_, err = confirm(s, r.ChannelID, fmt.Sprintf(confirmation, usr.User.Username, rl))
-	if err != nil {
-		return errors.Wrapf(err, "while changing roles for user %s", r.UserID)
+	if member == nil || member.User == nil || member.User.ID != r.UserID || member.Roles == nil {
+		return errors.New("cannot verify member roles")
+	}
+	commandMu.RLock()
+	action, confirmation := s.GuildMemberRoleRemove, lang.Role.ConfirmRemove
+	if add {
+		action, confirmation = s.GuildMemberRoleAdd, lang.Role.ConfirmAdd
+	}
+	commandMu.RUnlock()
+	if slices.Contains(member.Roles, role.ID) != add {
+		if err := action(r.GuildID, r.UserID, role.ID); err != nil {
+			return err
+		}
 	}
 
-	return nil
+	text := fmt.Sprintf(confirmation, member.User.Username, role.Name)
+	_, err = confirmWithChannelCheck(s, r.ChannelID, text, &channel, nil)
+	return errors.Wrapf(err, "while confirming roles for user %s", r.UserID)
 }
 
-func doRolechange(s *discordgo.Session, r *discordgo.MessageReaction, action roleAction) (string, error) {
+func reactionRole(s *discordgo.Session, r *discordgo.MessageReaction) (*discordgo.Role, error) {
 	for _, role := range roles {
 		if role.Emoji == r.Emoji.Name {
 			// Older startup discovery could save any message. Verify this
 			// choice independently of the language used for the menu header.
 			msg, err := lookupStoredMessage(s, r.ChannelID, r.MessageID)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			if msg == nil || msg.ChannelID != r.ChannelID || msg.Author == nil || msg.Author.ID == "" || msg.Author.ID != s.State.User.ID ||
 				!slices.Contains(strings.Split(msg.Content, "\n"), roleMenuLine(role.Emoji, role.Name)) {
-				return "", errors.New("cannot verify role menu choice")
+				return nil, errors.New("cannot verify role menu choice")
 			}
 			rl, err := getRole(s, r.GuildID, role.Name)
 			if err != nil {
-				return "", errors.Wrapf(err, "while finding role ID for reaction %s", r.Emoji.Name)
+				return nil, errors.Wrapf(err, "while finding role ID for reaction %s", r.Emoji.Name)
 			}
 
-			return role.Name, action(r.GuildID, r.UserID, rl.ID)
+			return rl, nil
 		}
 	}
-	return "", errors.New("role not found for reaction " + r.Emoji.Name)
+	return nil, errors.New("role not found for reaction " + r.Emoji.Name)
 }
 
 func getRole(s *discordgo.Session, guildID, name string) (*discordgo.Role, error) {
