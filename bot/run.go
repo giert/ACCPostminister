@@ -34,7 +34,9 @@ func Run(s *discordgo.Session) error {
 func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	// Ignore all messages created by the bot itself, or outside the set botchannel
 	request := captureRequest(m.ID)
-	channel := request.channel
+	// Keep the arrival revision through cleanup. Set and unset advance
+	// their own request's revision when they change the channel.
+	channel := &request.channel
 	if m.Author.ID == s.State.User.ID || (channel.id != "" && channel.id != m.ChannelID) {
 		return
 	}
@@ -52,12 +54,6 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 		defer roleSetupMu.Unlock()
 	}
 
-	var expectedChannel *channelSnapshot
-	switch m.Content {
-	case lang.Cleanse.Command, lang.BotChannel.Command, lang.UnsetBotChannel.Command:
-		// Channel commands advance their own revision for request cleanup.
-		expectedChannel = &request.channel
-	}
 	var reply *discordgo.Message
 	var effectErr error
 	actions := commandActions{
@@ -72,8 +68,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			var err error
 			if roleCommand && persistent.PendingRole != nil {
 				// Only an authorized retry can reach this point.
-				expectedChannel = &channel
-				if configuredChannel() != channel {
+				if configuredChannel() != *channel {
 					return errors.New("bot channel changed before role menu lookup")
 				}
 				reply, err = pendingRoleMessage(s, m.ChannelID)
@@ -81,15 +76,14 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			}
 			text, confirmation := cmd.response(s, m)
 			if confirmation {
-				reply, err = confirmWithChannelCheck(s, m.ChannelID, text, expectedChannel, request)
+				reply, err = confirmWithChannelCheck(s, m.ChannelID, text, channel, request)
 			} else {
-				expectedChannel = &channel
 				// The acknowledgement and the post can both outlive a channel change.
-				if configuredChannel() != channel {
+				if configuredChannel() != *channel {
 					return errors.New("bot channel changed before menu post")
 				}
 				reply, err = postCheckedMessage(s, m.ChannelID, text)
-				if err == nil && configuredChannel() != channel {
+				if err == nil && configuredChannel() != *channel {
 					return errors.New("bot channel changed during menu post")
 				}
 			}
@@ -108,7 +102,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			languageMenuMu.Lock()
 			// A different request may have finished while this one was posting.
 			// Only a newer request can supersede this one.
-			if request.sequence < savedRequestSequence || (expectedChannel != nil && !expectedChannel.currentLocked()) ||
+			if request.sequence < savedRequestSequence || !channel.currentLocked() ||
 				(m.Content == lang.BotChannel.Command && persistent.Confirmation != reply.ID) {
 				languageMenuMu.Unlock()
 				return
@@ -120,7 +114,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 			if previous == request.id {
 				return
 			}
-			if err := deleteStoredMessage(s, m.ChannelID, previous, expectedChannel); err != nil {
+			if err := deleteStoredMessage(s, m.ChannelID, previous, channel); err != nil {
 				log.Printf("while cleaning up previous request: %v", err)
 			}
 		},
