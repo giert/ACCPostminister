@@ -218,9 +218,10 @@ func TestRoleConfirmationRetry(t *testing.T) {
 }
 
 func TestDiscordGoRoleReactions(t *testing.T) {
-	for _, tc := range []struct{ name, guild, member string }{
-		{"missing guild", "", "member"}, {"blank guild", "  ", "member"},
-		{"missing member", "group", ""}, {"blank member", "group", "  "},
+	for _, tc := range []struct{ name, guild, member, menuGuild string }{
+		{"missing guild", "", "member", ""}, {"blank guild", "  ", "member", ""},
+		{"missing member", "group", "", ""}, {"blank member", "group", "  ", ""},
+		{"conflicting guild", "other", "member", "group"},
 	} {
 		for _, method := range []string{"PUT", "DELETE"} {
 			t.Run(method+"/"+tc.name, func(t *testing.T) {
@@ -231,6 +232,9 @@ func TestDiscordGoRoleReactions(t *testing.T) {
 					requests = append(requests, key)
 					switch key {
 					case "GET channels/room/messages/menu":
+						if tc.menuGuild != "" {
+							return fakeResponse(200, `{"id":"menu","channel_id":"room","guild_id":"`+tc.menuGuild+`","author":{"id":"self"},"content":"Choose\nchoice - reader"}`), nil
+						}
 						return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader"}`), nil
 					case "GET guilds/group/roles":
 						return fakeResponse(200, `[{"id":"role","name":"reader"}]`), nil
@@ -251,7 +255,7 @@ func TestDiscordGoRoleReactions(t *testing.T) {
 						return nil, nil
 					}
 				})
-				persistent = persistentData{Role: "menu", Confirmation: "prior", AdminUsers: []string{"admin"}}
+				persistent = persistentData{Role: "menu", Confirmation: "prior", User: "previous", LangMSG: "languages", AdminUsers: []string{"admin"}}
 				roles = []struct{ Name, Emoji string }{{"reader", "choice"}}
 				// The event determines the operation even if the translations match.
 				lang.Role.ConfirmAdd, lang.Role.ConfirmRemove = "%s %s", "%s %s"
@@ -268,8 +272,12 @@ func TestDiscordGoRoleReactions(t *testing.T) {
 				}
 				want := persistent
 				react(tc.guild, tc.member)
-				if len(requests) != 0 || !reflect.DeepEqual(persistent, want) {
-					t.Fatalf("incomplete event: requests %v, state %+v", requests, persistent)
+				var expected []string
+				if tc.menuGuild != "" {
+					expected = []string{"GET channels/room/messages/menu"}
+				}
+				if !reflect.DeepEqual(requests, expected) || !reflect.DeepEqual(persistent, want) {
+					t.Fatalf("rejected event: requests %v, state %+v", requests, persistent)
 				}
 				react("group", "member")
 				want.Confirmation = "confirmation"
