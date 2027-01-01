@@ -15,6 +15,8 @@ func TestCommandConfirmationRequiresMessageID(t *testing.T) {
 		{"null reply", "unset", `null`},
 		{"missing ID", "unset", `{"channel_id":"room"}`},
 		{"empty ID", "unset", `{"id":"","channel_id":"room"}`},
+		{"blank ID", "unset", `{"id":"  ","channel_id":"room"}`},
+		{"blank ID on ping", "ping", `{"id":" \t\n","channel_id":"room"}`},
 		{"wrong channel", "unset", `{"id":"unrelated","channel_id":"elsewhere"}`},
 		{"wrong channel on set", "set", `{"id":"unrelated","channel_id":"elsewhere"}`},
 	} {
@@ -62,7 +64,10 @@ func TestCommandConfirmationRequiresMessageID(t *testing.T) {
 				reply = `{"id":"confirmed"}`
 			}
 			messageCreate(s, request)
-			want = append(want, "GET room/messages/prior", "DELETE room/messages/prior", "GET room", "GET room/messages/help")
+			want = append(want, "GET room/messages/prior", "DELETE room/messages/prior")
+			if tc.command == "set" || tc.command == "unset" {
+				want = append(want, "GET room", "GET room/messages/help")
+			}
 			wantState := before
 			wantState.Confirmation, wantState.User = "confirmed", "request"
 			if tc.command == "unset" {
