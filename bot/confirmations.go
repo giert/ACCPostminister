@@ -1,6 +1,8 @@
 package bot
 
 import (
+	"strings"
+
 	"github.com/bwmarrin/discordgo"
 	"github.com/pkg/errors"
 )
@@ -10,7 +12,7 @@ func postCheckedMessage(s *discordgo.Session, channelID, message string) (*disco
 	if err != nil {
 		return nil, errors.Wrap(err, "while sending message")
 	}
-	if msg == nil || msg.ID == "" {
+	if msg == nil || strings.TrimSpace(msg.ID) == "" {
 		return nil, errors.New("send returned no message ID")
 	}
 	if msg.ChannelID != "" && msg.ChannelID != channelID {
