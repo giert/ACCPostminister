@@ -32,17 +32,44 @@ func Run(s *discordgo.Session) error {
 	return nil
 }
 
+// DiscordGo populates the bot user when it processes READY.
+func botUserID(s *discordgo.Session) string {
+	if s == nil || s.State == nil {
+		return ""
+	}
+	state := s.State
+	state.RLock()
+	defer state.RUnlock()
+	if state.User == nil || strings.TrimSpace(state.User.ID) == "" {
+		return ""
+	}
+	return state.User.ID
+}
+
+func ignoreSender(s *discordgo.Session, userID string) bool {
+	self := botUserID(s)
+	return self == "" || userID == self
+}
+
+// A saved message lookup can finish after the session loses its identity.
+func authoredByBot(s *discordgo.Session, msg *discordgo.Message) bool {
+	return msg != nil && msg.Author != nil && msg.Author.ID != "" && msg.Author.ID == botUserID(s)
+}
+
 func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	// Ignore malformed events before they can affect command ordering.
 	if m == nil || m.Message == nil || m.Author == nil ||
 		strings.TrimSpace(m.ID) == "" || strings.TrimSpace(m.Author.ID) == "" || strings.TrimSpace(m.ChannelID) == "" {
 		return
 	}
+	if ignoreSender(s, m.Author.ID) {
+		return
+	}
 	request := captureRequest(m.ID)
 	// Keep the arrival revision through cleanup. Set and unset advance
 	// their own request's revision when they change the channel.
 	channel := &request.channel
-	if m.Author.ID == s.State.User.ID || (channel.id != "" && channel.id != m.ChannelID) {
+	if channel.id != "" && channel.id != m.ChannelID {
 		return
 	}
 
@@ -141,7 +168,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 }
 
 func messageReactionAdd(s *discordgo.Session, r *discordgo.MessageReactionAdd) {
-	if r == nil || r.MessageReaction == nil || r.UserID == s.State.User.ID {
+	if r == nil || r.MessageReaction == nil || ignoreSender(s, r.UserID) {
 		return
 	}
 
@@ -315,7 +342,7 @@ func messageMissing(err error) bool {
 }
 
 func messageReactionRemove(s *discordgo.Session, r *discordgo.MessageReactionRemove) {
-	if r == nil || r.MessageReaction == nil || !activeRoleMessage(r.MessageID) || r.UserID == s.State.User.ID {
+	if r == nil || r.MessageReaction == nil || !activeRoleMessage(r.MessageID) || ignoreSender(s, r.UserID) {
 		return
 	}
 

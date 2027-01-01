@@ -65,9 +65,11 @@ func TestLanguageMenuReactions(t *testing.T) {
 			if err := activateLanguage("first", first); err != nil {
 				t.Fatal(err)
 			}
-			messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
-				ID: "request", ChannelID: "room", Content: "language", Author: &discordgo.User{ID: "opener"},
-			}})
+			sendAfterReady(t, s, &requests, "opener", func(user string) {
+				messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
+					ID: "request", ChannelID: "room", Content: "language", Author: &discordgo.User{ID: user},
+				}})
+			})
 			if persistent.LangMSG != "menu" {
 				t.Fatal("language command did not open the menu")
 			}
@@ -98,7 +100,9 @@ func TestLanguageMenuReactions(t *testing.T) {
 				checkIgnored(tc.allowed, "")
 				checkIgnored(tc.allowed, "   ")
 			}
-			react(tc.allowed, "room")
+			sendAfterReady(t, s, &requests, tc.allowed, func(user string) {
+				react(user, "room")
+			})
 			want := []string{"POST channels/room/messages", "GET channels/room/messages/prior",
 				"DELETE channels/room/messages/prior", "DELETE channels/room/messages/menu"}
 			if persistent.Language != "second" || persistent.Confirmation != "confirmed" || !reflect.DeepEqual(requests, want) {

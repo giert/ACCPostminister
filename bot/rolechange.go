@@ -84,8 +84,7 @@ func reactionRole(s *discordgo.Session, r *discordgo.MessageReaction) (*discordg
 				return nil, err
 			}
 			// The menu lookup may omit the guild, but an explicit guild must match.
-			if msg == nil || msg.ChannelID != r.ChannelID || (msg.GuildID != "" && msg.GuildID != r.GuildID) ||
-				msg.Author == nil || msg.Author.ID == "" || msg.Author.ID != s.State.User.ID ||
+			if !authoredByBot(s, msg) || msg.ChannelID != r.ChannelID || (msg.GuildID != "" && msg.GuildID != r.GuildID) ||
 				!slices.Contains(strings.Split(msg.Content, "\n"), roleMenuLine(role.Emoji, role.Name)) {
 				return nil, errors.New("cannot verify role menu choice")
 			}

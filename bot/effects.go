@@ -125,7 +125,7 @@ func pendingRoleMessage(s *discordgo.Session, channelID string) (*discordgo.Mess
 	if err != nil {
 		return nil, err
 	}
-	if msg == nil || msg.ChannelID != channelID || msg.Author == nil || msg.Author.ID == "" || msg.Author.ID != s.State.User.ID {
+	if !authoredByBot(s, msg) || msg.ChannelID != channelID {
 		return nil, errors.New("cannot verify pending role message")
 	}
 	// A saved index is only meaningful for the same ordered choices.
