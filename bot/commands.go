@@ -52,7 +52,7 @@ func commandsFor(l language.Language) (map[string]command, error) {
 		{"UnsetBotChannel", l.UnsetBotChannel.Command, command{adminOnly: true, response: unsetBotChannel, effect: unsetBotchannel}},
 		{"Cleanse", l.Cleanse.Command, command{adminOnly: true, check: checkCleanseChannel, response: cleanse, effect: cleansing}},
 		{"Language", l.Language.Command, command{adminOnly: true, response: languageChange, effect: languageReactions}},
-		{"Role", l.Role.Command, command{adminOnly: true, response: role, effect: roleReactions}},
+		{"Role", l.Role.Command, command{adminOnly: true, check: checkRoleMenu, response: role, effect: roleReactions}},
 		{"Movies", l.Movies.Command, command{response: movies}},
 	}
 	result := make(map[string]command, len(definitions))
@@ -113,6 +113,16 @@ func cleanse(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string,
 
 func languageChange(_ *discordgo.Session, _ *discordgo.MessageCreate) (response string, isConfirmation bool) {
 	return lang.Language.Response, false
+}
+
+// Validate every choice before posting a menu or resuming a partial setup.
+func checkRoleMenu(_ *discordgo.Session, _ string) string {
+	for i, choice := range roles {
+		if strings.TrimSpace(choice.Emoji) == "" {
+			return fmt.Sprintf("Role choice %d needs an emoji.", i+1)
+		}
+	}
+	return ""
 }
 
 func roleMenuLine(emoji, name string) string {

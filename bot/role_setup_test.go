@@ -3,12 +3,85 @@ package bot
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
 )
+
+func TestRoleSetupBlankEmoji(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		index         int
+		blank, reason string
+	}{
+		{"first", 0, "", "Role choice 1 needs an emoji."},
+		{"second", 1, " \t", "Role choice 2 needs an emoji."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			s := offlineSession(t, func(req *http.Request) (*http.Response, error) {
+				if req.Method == "POST" && req.URL.String() == discordgo.EndpointChannelMessages("room") {
+					var msg discordgo.MessageSend
+					if err := json.NewDecoder(req.Body).Decode(&msg); err != nil {
+						t.Fatal(err)
+					}
+					calls = append(calls, msg.Content)
+					return fakeResponse(200, `{"id":"menu","channel_id":"room"}`), nil
+				}
+				key := req.Method + " " + strings.TrimPrefix(req.URL.String(), discordgo.EndpointChannelMessages("room"))
+				calls = append(calls, key)
+				if key == "GET /previous" {
+					return fakeResponse(404, `{"code":10008}`), nil
+				}
+				return fakeResponse(204, ""), nil
+			})
+			persistent = persistentData{Botchannel: "room", AdminUsers: []string{"admin"}, User: "previous", Confirmation: "prior", LangMSG: "languages"}
+			l := testCommandLanguage()
+			l.Role.Response, l.Role.Error, l.AdminError, l.Reaction = "Choose", "already set", "denied", "ack"
+			if err := activateLanguage("test", l); err != nil {
+				t.Fatal(err)
+			}
+			roles = []struct{ Name, Emoji string }{{"reader", "one"}, {"writer", "two"}}
+			valid := roles[tc.index].Emoji
+			roles[tc.index].Emoji = tc.blank
+			command := func(id, user string) {
+				calls = nil
+				messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
+					ID: id, ChannelID: "room", Author: &discordgo.User{ID: user}, Content: "role",
+				}})
+			}
+			reject := func(user, reason string) {
+				t.Helper()
+				before := persistent
+				command("invalid", user)
+				if !slices.Equal(calls, []string{reason}) || !reflect.DeepEqual(persistent, before) {
+					t.Fatalf("%s: calls %q, state %+v", user, calls, persistent)
+				}
+			}
+			reject("guest", "denied")
+			reject("admin", tc.reason)
+
+			roles[tc.index].Emoji = valid
+			want := persistent
+			want.Role, want.User = "menu", "retry"
+			command("retry", "admin")
+			expected := []string{
+				"PUT /retry/reactions/ack/@me", "Choose\none - reader\ntwo - writer",
+				"PUT /menu/reactions/one/@me", "PUT /menu/reactions/two/@me", "GET /previous",
+			}
+			if !slices.Equal(calls, expected) || !reflect.DeepEqual(persistent, want) {
+				t.Fatalf("corrected retry: calls %q, state %+v", calls, persistent)
+			}
+
+			// A later configuration error must leave the active menu intact.
+			roles[tc.index].Emoji = tc.blank
+			reject("admin", tc.reason)
+		})
+	}
+}
 
 func TestRoleSetupRetry(t *testing.T) {
 	for _, fail := range []string{"one", "two"} {
@@ -98,10 +171,20 @@ func TestRoleSetupRetry(t *testing.T) {
 			if setup := persistent.PendingRole; setup == nil || setup.MessageID != "menu" || setup.ChannelID != "room" || setup.Next != len(want)-1 {
 				t.Fatalf("lost setup progress after reload: %+v", setup)
 			}
+			pending := *persistent.PendingRole
 			command("denied", "member")
 			if persistent.User != "first" || !slices.Equal(posts, []string{menu, "denied"}) || !slices.Equal(attempts, want) || lookups != 0 {
 				t.Errorf("unauthorized retry: user %q, posts %q, attempts %v, lookups %d", persistent.User, posts, attempts, lookups)
 			}
+			// Bad configuration must not advance or discard the saved retry.
+			roles[1].Emoji = " "
+			command("invalid", "admin")
+			wantPosts := []string{menu, "denied", "Role choice 2 needs an emoji."}
+			if persistent.PendingRole == nil || *persistent.PendingRole != pending || persistent.User != "first" ||
+				!slices.Equal(posts, wantPosts) || !slices.Equal(attempts, want) || lookups != 0 {
+				t.Fatalf("invalid retry: state %+v, posts %q, attempts %v, lookups %d", persistent, posts, attempts, lookups)
+			}
+			roles[1].Emoji = "two"
 			accessible = false
 			command("blocked", "admin")
 			react()
@@ -114,11 +197,11 @@ func TestRoleSetupRetry(t *testing.T) {
 				want = append(want, "one")
 			}
 			want = append(want, "two")
-			if persistent.PendingRole != nil || persistent.Role != "menu" || persistent.Confirmation != "prior" || persistent.Help != "help" || persistent.LangMSG != "language" || !slices.Equal(attempts, want) || !slices.Equal(posts, []string{menu, "denied"}) || lookups != 2 {
+			if persistent.PendingRole != nil || persistent.Role != "menu" || persistent.Confirmation != "prior" || persistent.Help != "help" || persistent.LangMSG != "language" || !slices.Equal(attempts, want) || !slices.Equal(posts, wantPosts) || lookups != 2 {
 				t.Fatalf("retry: role %q, confirmation %q, attempts %v, posts %q, lookups %d", persistent.Role, persistent.Confirmation, attempts, posts, lookups)
 			}
 			react()
-			if !slices.Equal(changes, []string{"PUT", "DELETE"}) || len(posts) != 4 {
+			if !slices.Equal(changes, []string{"PUT", "DELETE"}) || len(posts) != len(wantPosts)+2 {
 				t.Fatalf("completed menu: changes %v, posts %q", changes, posts)
 			}
 		})
