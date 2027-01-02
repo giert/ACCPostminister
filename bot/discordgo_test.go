@@ -547,15 +547,18 @@ func TestRoleMenuLosesBotIdentity(t *testing.T) {
 	}
 }
 
-func TestBlankRoleEmoji(t *testing.T) {
+func TestInvalidRoleEmoji(t *testing.T) {
 	for _, method := range []string{"PUT", "DELETE"} {
 		for _, tc := range []struct {
-			name  string
-			emoji discordgo.Emoji
+			name    string
+			emoji   discordgo.Emoji
+			reverse bool
 		}{
-			{"missing", discordgo.Emoji{}},
-			{"blank", discordgo.Emoji{Name: "  "}},
-			{"ID only", discordgo.Emoji{ID: "custom"}},
+			{"missing", discordgo.Emoji{}, false},
+			{"blank", discordgo.Emoji{Name: "  "}, false},
+			{"ID only", discordgo.Emoji{ID: "custom"}, false},
+			{"shared writer first", discordgo.Emoji{Name: "shared"}, false},
+			{"shared reader first", discordgo.Emoji{Name: "shared"}, true},
 		} {
 			t.Run(method+"/"+tc.name, func(t *testing.T) {
 				var requests []string
@@ -564,7 +567,7 @@ func TestBlankRoleEmoji(t *testing.T) {
 					requests = append(requests, key)
 					switch key {
 					case "GET channels/room/messages/menu":
-						return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\n`+tc.emoji.Name+` - writer\nchoice - reader"}`), nil
+						return fakeResponse(200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\n`+tc.emoji.Name+` - writer\nshared - reader\nchoice - reader"}`), nil
 					case "GET guilds/group/roles":
 						return fakeResponse(200, `[{"id":"write","name":"writer"},{"id":"read","name":"reader"}]`), nil
 					case "GET guilds/group/members/member":
@@ -585,8 +588,11 @@ func TestBlankRoleEmoji(t *testing.T) {
 						return nil, nil
 					}
 				})
-				// A saved blank choice must never match a nameless reaction.
-				roles = []struct{ Name, Emoji string }{{"writer", tc.emoji.Name}, {"reader", "choice"}}
+				// The configuration order must not decide which role a shared emoji grants.
+				roles = []struct{ Name, Emoji string }{{"writer", tc.emoji.Name}, {"reader", "shared"}, {"reader", "choice"}}
+				if tc.reverse {
+					roles[0], roles[1] = roles[1], roles[0]
+				}
 				lang.Role.ConfirmAdd, lang.Role.ConfirmRemove = "%s added %s", "%s removed %s"
 				persistent = persistentData{
 					Role: "menu", User: "previous", Confirmation: "notice", AdminUsers: []string{"admin"},

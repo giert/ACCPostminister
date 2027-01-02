@@ -29,15 +29,15 @@ func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, add bool) er
 	if strings.TrimSpace(r.ChannelID) == "" || strings.TrimSpace(r.GuildID) == "" || strings.TrimSpace(r.UserID) == "" {
 		return nil
 	}
-	// Roles are matched by emoji name. Never match a blank saved choice.
-	if strings.TrimSpace(r.Emoji.Name) == "" {
+	name, ok := roleNameForEmoji(r.Emoji.Name)
+	if !ok {
 		return nil
 	}
 	// Order the reply with commands before any lookup can block. A reaction
 	// never replaces the saved user request with the role menu ID.
 	request := captureRequest(r.MessageID)
 	request.roleReaction = true
-	role, err := reactionRole(s, r)
+	role, err := reactionRole(s, r, name)
 	if err != nil {
 		return err
 	}
@@ -78,29 +78,51 @@ func rolechange(s *discordgo.Session, r *discordgo.MessageReaction, add bool) er
 	return errors.Wrapf(err, "while confirming roles for user %s", r.UserID)
 }
 
-func reactionRole(s *discordgo.Session, r *discordgo.MessageReaction) (*discordgo.Role, error) {
-	for _, role := range roles {
-		if role.Emoji == r.Emoji.Name {
-			// Older startup discovery could save any message. Verify this
-			// choice independently of the language used for the menu header.
-			msg, err := lookupStoredMessage(s, r.ChannelID, r.MessageID)
-			if err != nil {
-				return nil, err
-			}
-			// The menu lookup may omit the guild, but an explicit guild must match.
-			if !authoredByBot(s, msg) || msg.ChannelID != r.ChannelID || (msg.GuildID != "" && msg.GuildID != r.GuildID) ||
-				!slices.Contains(strings.Split(msg.Content, "\n"), roleMenuLine(role.Emoji, role.Name)) {
-				return nil, errors.New("cannot verify role menu choice")
-			}
-			rl, err := getRole(s, r.GuildID, role.Name)
-			if err != nil {
-				return nil, errors.Wrapf(err, "while finding role ID for reaction %s", r.Emoji.Name)
-			}
+// A conflict on one emoji must not disable other choices on a saved menu.
+func roleNameForEmoji(emoji string) (string, bool) {
+	if strings.TrimSpace(emoji) == "" {
+		return "", false
+	}
+	var name string
+	found := false
+	for _, choice := range roles {
+		if choice.Emoji != emoji {
+			continue
+		}
+		if found && choice.Name != name {
+			return "", false
+		}
+		name, found = choice.Name, true
+	}
+	return name, found
+}
 
-			return rl, nil
+func reactionRole(s *discordgo.Session, r *discordgo.MessageReaction, name string) (*discordgo.Role, error) {
+	msg, err := lookupStoredMessage(s, r.ChannelID, r.MessageID)
+	if err != nil {
+		return nil, err
+	}
+	if !authoredByBot(s, msg) || msg.ChannelID != r.ChannelID || (msg.GuildID != "" && msg.GuildID != r.GuildID) ||
+		!menuMatchesRole(msg.Content, r.Emoji.Name, name) {
+		return nil, errors.New("cannot verify role menu choice")
+	}
+	role, err := getRole(s, r.GuildID, name)
+	return role, errors.Wrapf(err, "while finding role ID for reaction %s", r.Emoji.Name)
+}
+
+// The displayed menu may still be ambiguous after the configuration is fixed.
+func menuMatchesRole(content, emoji, name string) bool {
+	prefix := roleMenuLine(emoji, "")
+	found := false
+	for line := range strings.SplitSeq(content, "\n") {
+		if displayed, ok := strings.CutPrefix(line, prefix); ok {
+			if displayed != name {
+				return false
+			}
+			found = true
 		}
 	}
-	return nil, errors.New("role not found for reaction " + r.Emoji.Name)
+	return found
 }
 
 func getRole(s *discordgo.Session, guildID, name string) (*discordgo.Role, error) {

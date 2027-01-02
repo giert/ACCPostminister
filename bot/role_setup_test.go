@@ -11,14 +11,15 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-func TestRoleSetupBlankEmoji(t *testing.T) {
+func TestRoleSetupInvalidEmoji(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		index         int
-		blank, reason string
+		name            string
+		index           int
+		invalid, reason string
 	}{
 		{"first", 0, "", "Role choice 1 needs an emoji."},
 		{"second", 1, " \t", "Role choice 2 needs an emoji."},
+		{"shared", 1, "one", "Role choices 1 and 2 need different emoji."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
@@ -46,7 +47,7 @@ func TestRoleSetupBlankEmoji(t *testing.T) {
 			}
 			roles = []struct{ Name, Emoji string }{{"reader", "one"}, {"writer", "two"}}
 			valid := roles[tc.index].Emoji
-			roles[tc.index].Emoji = tc.blank
+			roles[tc.index].Emoji = tc.invalid
 			command := func(id, user string) {
 				calls = nil
 				messageCreate(s, &discordgo.MessageCreate{Message: &discordgo.Message{
@@ -77,7 +78,7 @@ func TestRoleSetupBlankEmoji(t *testing.T) {
 			}
 
 			// A later configuration error must leave the active menu intact.
-			roles[tc.index].Emoji = tc.blank
+			roles[tc.index].Emoji = tc.invalid
 			reject("admin", tc.reason)
 		})
 	}

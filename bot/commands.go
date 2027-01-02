@@ -117,9 +117,16 @@ func languageChange(_ *discordgo.Session, _ *discordgo.MessageCreate) (response 
 
 // Validate every choice before posting a menu or resuming a partial setup.
 func checkRoleMenu(_ *discordgo.Session, _ string) string {
+	first := make(map[string]int, len(roles))
 	for i, choice := range roles {
 		if strings.TrimSpace(choice.Emoji) == "" {
 			return fmt.Sprintf("Role choice %d needs an emoji.", i+1)
+		}
+		j, ok := first[choice.Emoji]
+		if !ok {
+			first[choice.Emoji] = i
+		} else if roles[j].Name != choice.Name {
+			return fmt.Sprintf("Role choices %d and %d need different emoji.", j+1, i+1)
 		}
 	}
 	return ""

@@ -22,6 +22,7 @@ func TestRoleStartup(t *testing.T) {
 		{"forbidden", "menu", "menu", 403, `{"code":50001}`},
 		{"foreign author", "menu", "menu", 200, `{"id":"menu","channel_id":"room","author":{"id":"other"},"content":"Choose\nchoice - reader"}`},
 		{"other bot post", "menu", "menu", 200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader extra"}`},
+		{"ambiguous saved choice", "menu", "menu", 200, `{"id":"menu","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader\nchoice - writer"}`},
 		{"wrong message", "menu", "menu", 200, `{"id":"other","channel_id":"room","author":{"id":"self"},"content":"Choose\nchoice - reader"}`},
 		{"wrong channel", "menu", "menu", 200, `{"id":"menu","channel_id":"other","author":{"id":"self"},"content":"Choose\nchoice - reader"}`},
 	} {
@@ -84,7 +85,8 @@ func TestRoleStartup(t *testing.T) {
 			if persistent.Role != tc.saved || lookups != wantLookups || adds+removes+replies != 0 || persistent.Confirmation != "" {
 				t.Fatalf("role %q, lookups %d, adds %d, removes %d, replies %d", persistent.Role, lookups, adds, removes, replies)
 			}
-			if tc.status == 403 {
+			// Restored access or corrected content should make the same saved ID usable.
+			if tc.status == 403 || tc.status == 200 {
 				recovered = true
 				react()
 				if adds != 1 || removes != 1 || replies != 2 || lookups != 4 || persistent.Role != tc.saved {
